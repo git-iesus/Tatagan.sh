@@ -3512,24 +3512,60 @@ export const App: React.FC = () => {
                   <div
                     style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
                   >
-                    {measurements.slice(0, 5).map((m: BodyMeasurement) => (
+                    {measurements.map((m: BodyMeasurement) => (
                       <div
                         key={m.id}
                         style={{
                           display: 'flex',
+                          alignItems: 'center',
                           justifyContent: 'space-between',
                           padding: '8px 10px',
                           borderRadius: 8,
                           backgroundColor: 'var(--hevy-elevated)',
                           fontSize: 13,
+                          gap: 8,
                         }}
                       >
                         <span style={{ color: 'var(--hevy-text-secondary)' }}>
                           {m.date}
                         </span>
-                        <span style={{ fontWeight: 700 }}>
-                          {m.weightKg} kg • {m.bodyFatPct}% BF
-                        </span>
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 10,
+                          }}
+                        >
+                          <span style={{ fontWeight: 700 }}>
+                            {m.weightKg} kg • {m.bodyFatPct}% BF
+                          </span>
+                          <button
+                            type="button"
+                            title="Excluir registro de medida"
+                            aria-label="Excluir registro de medida"
+                            onClick={() =>
+                              setMeasurements((prev) =>
+                                prev.filter((item) => item.id !== m.id)
+                              )
+                            }
+                            style={{
+                              width: 28,
+                              height: 28,
+                              borderRadius: 6,
+                              border: '1px solid rgba(255, 69, 58, 0.25)',
+                              background: 'rgba(255, 69, 58, 0.1)',
+                              color: 'var(--hevy-red)',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              cursor: 'pointer',
+                              flexShrink: 0,
+                              padding: 0,
+                            }}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>

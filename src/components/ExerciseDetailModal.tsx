@@ -72,6 +72,7 @@ export const ExerciseDetailModal: React.FC<ExerciseDetailModalProps> = ({
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
+            flexShrink: 0,
           }}
         >
           <div>
@@ -107,6 +108,7 @@ export const ExerciseDetailModal: React.FC<ExerciseDetailModalProps> = ({
             gridTemplateColumns: 'repeat(3, 1fr)',
             borderBottom: '1px solid var(--hevy-border)',
             backgroundColor: 'var(--hevy-surface-1)',
+            flexShrink: 0,
           }}
         >
           {[
@@ -148,6 +150,7 @@ export const ExerciseDetailModal: React.FC<ExerciseDetailModalProps> = ({
         <div
           style={{
             flex: 1,
+            minHeight: 0,
             overflowY: 'auto',
             padding: 16,
             display: 'flex',
@@ -164,41 +167,71 @@ export const ExerciseDetailModal: React.FC<ExerciseDetailModalProps> = ({
                   padding: 0,
                   overflow: 'hidden',
                   position: 'relative',
-                  backgroundColor: '#000',
+                  backgroundColor: '#FFFFFF',
+                  flexShrink: 0,
+                  minHeight: 240,
                 }}
               >
                 {activeVideoUrl ? (
                   <video
                     key={activeVideoUrl}
                     src={activeVideoUrl}
-                    poster={exercise.thumbnail_url || undefined}
+                    poster={
+                      (videoGender === 'female' && exercise.thumbnail_url_female
+                        ? exercise.thumbnail_url_female
+                        : exercise.thumbnail_url) || undefined
+                    }
                     autoPlay
                     loop
                     muted
                     playsInline
                     controls
+                    onClick={(e) => {
+                      const vid = e.currentTarget;
+                      if (vid.paused) {
+                        vid.play().catch(() => {});
+                      }
+                    }}
                     style={{
                       width: '100%',
+                      height: 240,
+                      minHeight: 240,
                       maxHeight: 250,
                       objectFit: 'contain',
                       display: 'block',
+                      backgroundColor: '#FFFFFF',
+                      position: 'relative',
+                      zIndex: 1,
+                      pointerEvents: 'auto',
+                      cursor: 'pointer',
                     }}
                   />
                 ) : exercise.thumbnail_url ? (
                   <img
-                    src={exercise.thumbnail_url}
+                    src={
+                      videoGender === 'female' && exercise.thumbnail_url_female
+                        ? exercise.thumbnail_url_female
+                        : exercise.thumbnail_url
+                    }
                     alt={exercise.title}
                     style={{
                       width: '100%',
+                      height: 240,
+                      minHeight: 240,
                       maxHeight: 240,
                       objectFit: 'contain',
                       display: 'block',
+                      backgroundColor: '#FFFFFF',
                     }}
                   />
                 ) : (
                   <div
                     style={{
                       padding: 40,
+                      minHeight: 240,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
                       textAlign: 'center',
                       color: 'var(--hevy-text-muted)',
                     }}
@@ -215,11 +248,16 @@ export const ExerciseDetailModal: React.FC<ExerciseDetailModalProps> = ({
                       right: 10,
                       display: 'flex',
                       gap: 4,
+                      zIndex: 10,
+                      pointerEvents: 'none',
                     }}
                   >
                     <button
                       type="button"
-                      onClick={() => setVideoGender('male')}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setVideoGender('male');
+                      }}
                       style={{
                         border: 'none',
                         padding: '4px 8px',
@@ -231,13 +269,18 @@ export const ExerciseDetailModal: React.FC<ExerciseDetailModalProps> = ({
                             ? 'var(--hevy-blue)'
                             : 'rgba(0,0,0,0.65)',
                         color: '#FFF',
+                        pointerEvents: 'auto',
+                        cursor: 'pointer',
                       }}
                     >
                       Vídeo Masc
                     </button>
                     <button
                       type="button"
-                      onClick={() => setVideoGender('female')}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setVideoGender('female');
+                      }}
                       style={{
                         border: 'none',
                         padding: '4px 8px',
@@ -249,6 +292,8 @@ export const ExerciseDetailModal: React.FC<ExerciseDetailModalProps> = ({
                             ? 'var(--hevy-blue)'
                             : 'rgba(0,0,0,0.65)',
                         color: '#FFF',
+                        pointerEvents: 'auto',
+                        cursor: 'pointer',
                       }}
                     >
                       Vídeo Fem
@@ -258,7 +303,14 @@ export const ExerciseDetailModal: React.FC<ExerciseDetailModalProps> = ({
               </div>
 
               {/* Metadata Pills */}
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '1fr 1fr',
+                  gap: 10,
+                  flexShrink: 0,
+                }}
+              >
                 <div className="hevy-card">
                   <div
                     style={{
@@ -297,7 +349,7 @@ export const ExerciseDetailModal: React.FC<ExerciseDetailModalProps> = ({
               </div>
 
               {/* Muscle Heatmap Highlight */}
-              <div className="hevy-card">
+              <div className="hevy-card" style={{ flexShrink: 0 }}>
                 <MuscleHeatmap
                   muscleCounts={{ [exercise.muscle_group]: 4 }}
                   compact
@@ -490,7 +542,13 @@ export const ExerciseDetailModal: React.FC<ExerciseDetailModalProps> = ({
 
         {/* Footer CTA */}
         {onAddToActiveWorkout && (
-          <div style={{ padding: 14, borderTop: '1px solid var(--hevy-border)' }}>
+          <div
+            style={{
+              padding: 14,
+              borderTop: '1px solid var(--hevy-border)',
+              flexShrink: 0,
+            }}
+          >
             <button
               type="button"
               className="hevy-btn-primary"
