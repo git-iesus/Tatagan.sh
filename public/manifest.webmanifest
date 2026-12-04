@@ -2,6 +2,8 @@
   "name": "Tatagan.sh - Rastreador de Treinos",
   "short_name": "Tatagan.sh",
   "description": "Rastreador de treinos de academia, rotinas, relatórios semanais e evolução física.",
+  "id": "/",
+  "scope": "/",
   "start_url": "/",
   "display": "standalone",
   "orientation": "portrait",
