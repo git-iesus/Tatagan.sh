@@ -19,8 +19,6 @@ import {
   Sun,
   Moon,
   FolderPlus,
-  Download,
-  Scale,
   Edit3,
   Flame,
   TrendingUp,
@@ -97,6 +95,7 @@ import { RestTimerPill } from './components/RestTimerPill';
 import { IsometricTimerModal } from './components/IsometricTimerModal';
 import { ReplaceExerciseModal } from './components/ReplaceExerciseModal';
 import { PostWorkoutCheckInModal } from './components/PostWorkoutCheckInModal';
+import { BodyRecompPanel } from './components/BodyRecompPanel';
 
 type NavTab = 'feed' | 'workout' | 'week' | 'exercises' | 'profile';
 
@@ -165,6 +164,9 @@ export const App: React.FC = () => {
     userProfile.displayName
   );
   const [draftUsername, setDraftUsername] = useState(userProfile.username);
+  const [draftHeightCm, setDraftHeightCm] = useState(
+    userProfile.heightCm ? String(userProfile.heightCm) : ''
+  );
 
   // Persistent Data (Workouts start at 0 / empty array)
   const [customExercises, setCustomExercises] = useState<Exercise[]>(() => {
@@ -286,10 +288,6 @@ export const App: React.FC = () => {
   const [commentInputs, setCommentInputs] = useState<Record<string, string>>(
     {}
   );
-
-  // Body Measurement Quick Input
-  const [newWeightKg, setNewWeightKg] = useState('');
-  const [newBodyFat, setNewBodyFat] = useState('');
 
   // Combine 434 official exercises + user custom exercises
   const allExercises = useMemo<Exercise[]>(() => {
@@ -3061,10 +3059,13 @@ export const App: React.FC = () => {
                   <button
                     type="button"
                     className="hevy-btn-secondary"
-                    style={{ padding: '7px 11px', fontSize: 12 }}
+                    style={{ minHeight: 44, padding: '0 12px', fontSize: 12 }}
                     onClick={() => {
                       setDraftDisplayName(userProfile.displayName);
                       setDraftUsername(userProfile.username);
+                      setDraftHeightCm(
+                        userProfile.heightCm ? String(userProfile.heightCm) : ''
+                      );
                       setEditingProfile((v) => !v);
                     }}
                   >
@@ -3101,55 +3102,95 @@ export const App: React.FC = () => {
                         style={{
                           textAlign: 'left',
                           padding: '0 12px',
-                          height: 38,
+                          height: 44,
                           marginTop: 4,
                         }}
                       />
                     </div>
-                    <div>
-                      <label
-                        style={{
-                          fontSize: 11,
-                          fontWeight: 700,
-                          color: 'var(--hevy-text-secondary)',
-                        }}
-                      >
-                        NOME DE USUÁRIO (@HANDLE)
-                      </label>
-                      <input
-                        type="text"
-                        value={draftUsername}
-                        onChange={(e) =>
-                          setDraftUsername(
-                            e.target.value.replace(/^@/, '').replace(/\s+/g, '_')
-                          )
-                        }
-                        placeholder="seu_usuario"
-                        className="hevy-set-input"
-                        style={{
-                          textAlign: 'left',
-                          padding: '0 12px',
-                          height: 38,
-                          marginTop: 4,
-                        }}
-                      />
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: '1fr 110px',
+                        gap: 8,
+                      }}
+                    >
+                      <div>
+                        <label
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 700,
+                            color: 'var(--hevy-text-secondary)',
+                          }}
+                        >
+                          USUÁRIO (@HANDLE)
+                        </label>
+                        <input
+                          type="text"
+                          value={draftUsername}
+                          onChange={(e) =>
+                            setDraftUsername(
+                              e.target.value
+                                .replace(/^@/, '')
+                                .replace(/\s+/g, '_')
+                            )
+                          }
+                          placeholder="seu_usuario"
+                          className="hevy-set-input"
+                          style={{
+                            textAlign: 'left',
+                            padding: '0 12px',
+                            height: 44,
+                            marginTop: 4,
+                          }}
+                        />
+                      </div>
+                      <div>
+                        <label
+                          style={{
+                            fontSize: 11,
+                            fontWeight: 700,
+                            color: 'var(--hevy-text-secondary)',
+                          }}
+                        >
+                          ALTURA (CM)
+                        </label>
+                        <input
+                          type="number"
+                          inputMode="numeric"
+                          value={draftHeightCm}
+                          onChange={(e) => setDraftHeightCm(e.target.value)}
+                          placeholder="175"
+                          className="hevy-set-input"
+                          style={{
+                            height: 44,
+                            marginTop: 4,
+                          }}
+                        />
+                      </div>
                     </div>
                     <button
                       type="button"
                       className="hevy-btn-primary"
+                      style={{ minHeight: 46 }}
                       onClick={() => {
                         const cleanName =
                           draftDisplayName.trim() || 'Atleta Tatagan.sh';
                         const cleanHandle =
                           draftUsername.trim() || 'atleta_tatagan';
+                        const parsedHeight = parseFloat(
+                          draftHeightCm.replace(',', '.')
+                        );
                         setUserProfile({
                           displayName: cleanName,
                           username: cleanHandle,
+                          ...(Number.isFinite(parsedHeight) && parsedHeight > 0
+                            ? { heightCm: Math.round(parsedHeight) }
+                            : {}),
                         });
                         setEditingProfile(false);
                       }}
                     >
-                      <Check size={15} /> Salvar Nome de Usuário
+                      <Check size={15} /> Salvar Perfil
                     </button>
                   </div>
                 )}
@@ -3210,161 +3251,26 @@ export const App: React.FC = () => {
                 <MuscleHeatmap muscleCounts={lifetimeStats.muscleCounts} />
               </div>
 
-              {/* Body Measurements Tracker */}
-              <div
-                className="hevy-card"
-                style={{ display: 'flex', flexDirection: 'column', gap: 10 }}
-              >
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <Scale size={17} color="var(--hevy-blue)" />
-                    <h3 style={{ fontSize: 15, fontWeight: 700 }}>
-                      Medidas Corporais
-                    </h3>
-                  </div>
-                </div>
-
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <input
-                    type="number"
-                    placeholder="Peso (kg)"
-                    value={newWeightKg}
-                    onChange={(e) => setNewWeightKg(e.target.value)}
-                    className="hevy-set-input"
-                    style={{ flex: 1, height: 36 }}
-                  />
-                  <input
-                    type="number"
-                    placeholder="% Gordura"
-                    value={newBodyFat}
-                    onChange={(e) => setNewBodyFat(e.target.value)}
-                    className="hevy-set-input"
-                    style={{ flex: 1, height: 36 }}
-                  />
-                  <button
-                    type="button"
-                    className="hevy-btn-primary"
-                    style={{ padding: '0 14px', fontSize: 12 }}
-                    onClick={() => {
-                      const w = parseFloat(newWeightKg);
-                      if (!w) return;
-                      const entry: BodyMeasurement = {
-                        id: `m-${Date.now()}`,
-                        date: new Date().toLocaleDateString('pt-BR', {
-                          day: '2-digit',
-                          month: 'short',
-                        }),
-                        weightKg: w,
-                        bodyFatPct: parseFloat(newBodyFat) || 13.5,
-                        chestCm: 107.5,
-                        waistCm: 80,
-                        armsCm: 41.5,
-                      };
-                      setMeasurements([entry, ...measurements]);
-                      setNewWeightKg('');
-                      setNewBodyFat('');
-                    }}
-                  >
-                    Registrar
-                  </button>
-                </div>
-
-                {measurements.length > 0 && (
-                  <div
-                    style={{ display: 'flex', flexDirection: 'column', gap: 6 }}
-                  >
-                    {measurements.map((m: BodyMeasurement) => (
-                      <div
-                        key={m.id}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          padding: '8px 10px',
-                          borderRadius: 8,
-                          backgroundColor: 'var(--hevy-elevated)',
-                          fontSize: 13,
-                          gap: 8,
-                        }}
-                      >
-                        <span style={{ color: 'var(--hevy-text-secondary)' }}>
-                          {m.date}
-                        </span>
-                        <div
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 10,
-                          }}
-                        >
-                          <span style={{ fontWeight: 700 }}>
-                            {m.weightKg} kg • {m.bodyFatPct}% BF
-                          </span>
-                          <button
-                            type="button"
-                            title="Excluir registro de medida"
-                            aria-label="Excluir registro de medida"
-                            onClick={() =>
-                              setMeasurements((prev) =>
-                                prev.filter((item) => item.id !== m.id)
-                              )
-                            }
-                            style={{
-                              width: 28,
-                              height: 28,
-                              borderRadius: 6,
-                              border: '1px solid rgba(255, 69, 58, 0.25)',
-                              background: 'rgba(255, 69, 58, 0.1)',
-                              color: 'var(--hevy-red)',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              cursor: 'pointer',
-                              flexShrink: 0,
-                              padding: 0,
-                            }}
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="hevy-card" style={{ display: 'flex', gap: 8 }}>
-                <button
-                  type="button"
-                  className="hevy-btn-secondary"
-                  style={{ flex: 1 }}
-                  onClick={() => {
-                    const blob = new Blob(
-                      [
-                        JSON.stringify(
-                          { userProfile, workouts, routines, measurements },
-                          null,
-                          2
-                        ),
-                      ],
-                      { type: 'application/json' }
-                    );
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement('a');
-                    a.href = url;
-                    a.download = 'tatagan-backup.json';
-                    a.click();
-                  }}
-                >
-                  <Download size={15} /> Exportar Backup (JSON)
-                </button>
-              </div>
+              <BodyRecompPanel
+                userProfile={userProfile}
+                onUpdateUserProfile={setUserProfile}
+                measurements={measurements}
+                onAddMeasurement={(entry) =>
+                  setMeasurements((prev) => [entry, ...prev])
+                }
+                onDeleteMeasurement={(id) =>
+                  setMeasurements((prev) =>
+                    prev.filter((item) => item.id !== id)
+                  )
+                }
+                workouts={workouts}
+                routines={routines}
+                exerciseMap={exerciseMap}
+                restTimerMode={restTimerMode}
+                onChangeRestTimerMode={setRestTimerMode}
+                timerSound={timerSound}
+                onChangeTimerSound={setTimerSound}
+              />
             </div>
           )}
         </main>
