@@ -8,7 +8,6 @@ import {
   Plus,
   Play,
   Check,
-  Clock,
   Heart,
   MessageCircle,
   Share2,
@@ -16,26 +15,20 @@ import {
   ChevronUp,
   Trash2,
   Pencil,
-  Disc,
   Volume2,
   Sun,
   Moon,
   FolderPlus,
   Download,
   Scale,
-  Link2,
-  Info,
   Edit3,
   Flame,
   TrendingUp,
   Cloud,
   LogOut,
-  RotateCcw,
   GripVertical,
-  MoreVertical,
-  ShieldCheck,
+  Timer,
   CheckCircle2,
-  X,
   RefreshCw,
   WifiOff,
   Loader2,
@@ -45,10 +38,11 @@ import exercisesRaw from './data/exercises.json';
 import {
   Exercise,
   CompletedWorkout,
+  PostWorkoutCheckIn,
+  RestTimerMode,
   Routine,
   WorkoutExercise,
   WorkoutSet,
-  SetType,
   BodyMeasurement,
   UserProfile,
 } from './types';
@@ -65,9 +59,18 @@ import {
   calculateExercisesVolume,
   calculateExercisesCompletedSets,
   computeMuscleDistributionFromExercises,
+  countSessionPRs,
+  formatWeightLabel,
+  getCurrentBodyWeightKg,
+  getHistoricalBestWeight,
+  getSupersetSequenceInfo,
   getVolumeComparison,
+  isAssistedExerciseMeta,
+  isWorkingSetPR,
   formatDuration,
   formatTimerMMSS,
+  rirToRpe,
+  type GhostSetReference,
 } from './utils/fitness';
 import {
   playHevySound,
@@ -75,6 +78,7 @@ import {
   TIMER_SOUND_OPTIONS,
 } from './utils/sound';
 import { useDragReorder, moveItem } from './hooks/useDragReorder';
+import { useRestTimer } from './hooks/useRestTimer';
 import { useSupabaseSync, type SyncState } from './hooks/useSupabaseSync';
 import { TataganLogo } from './components/TataganLogo';
 import { MuscleHeatmap } from './components/MuscleHeatmap';
@@ -84,15 +88,17 @@ import { ExercisePickerModal } from './components/ExercisePickerModal';
 import { WorkoutSummaryModal } from './components/WorkoutSummaryModal';
 import { AuthModal } from './components/AuthModal';
 import { AuthScreen } from './components/AuthScreen';
+import {
+  ActiveWorkoutSheet,
+  type LiveWorkoutState,
+} from './components/ActiveWorkoutSheet';
+import { RoutineBuilderModal } from './components/RoutineBuilderModal';
+import { RestTimerPill } from './components/RestTimerPill';
+import { IsometricTimerModal } from './components/IsometricTimerModal';
+import { ReplaceExerciseModal } from './components/ReplaceExerciseModal';
+import { PostWorkoutCheckInModal } from './components/PostWorkoutCheckInModal';
 
 type NavTab = 'feed' | 'workout' | 'week' | 'exercises' | 'profile';
-
-interface LiveWorkoutState {
-  id: string;
-  title: string;
-  startTime: number;
-  exercises: WorkoutExercise[];
-}
 
 const STORAGE_KEYS = {
   workouts: 'tatagan_workouts_v3',
@@ -103,41 +109,10 @@ const STORAGE_KEYS = {
   weekStartsOn: 'tatagan_week_starts_on_v3',
   activeWorkout: 'tatagan_active_workout_v3',
   timerSound: 'tatagan_timer_sound_v3',
+  restTimerMode: 'tatagan_rest_timer_mode_v3',
   theme: 'tatagan_theme_v3',
   authSession: 'tatagan_auth_session_v3',
 };
-
-const SET_TYPE_CONFIG: Record<
-  SetType,
-  { badge: string; label: string; color: string; bg: string }
-> = {
-  normal: {
-    badge: '1',
-    label: 'Série Normal',
-    color: 'var(--hevy-text)',
-    bg: 'var(--hevy-elevated)',
-  },
-  warmup: {
-    badge: 'W',
-    label: 'Aquecimento (Warm-up)',
-    color: 'var(--hevy-orange)',
-    bg: 'var(--hevy-orange-soft)',
-  },
-  dropset: {
-    badge: 'D',
-    label: 'Drop Set',
-    color: 'var(--hevy-purple)',
-    bg: 'var(--hevy-purple-soft)',
-  },
-  failure: {
-    badge: 'F',
-    label: 'Até a Falha (Failure)',
-    color: 'var(--hevy-red)',
-    bg: 'var(--hevy-red-soft)',
-  },
-};
-
-const SET_TYPE_ORDER: SetType[] = ['normal', 'warmup', 'dropset', 'failure'];
 
 const MAJOR_MUSCLE_GROUPS: string[] = [
   'chest',
@@ -153,8 +128,6 @@ const MAJOR_MUSCLE_GROUPS: string[] = [
   'abdominals',
 ];
 
-const REST_PRESETS = [30, 60, 90, 120, 180];
-
 export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<NavTab>('workout');
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
@@ -167,6 +140,11 @@ export const App: React.FC = () => {
       (localStorage.getItem(STORAGE_KEYS.timerSound) as HevySoundName) ||
       'boxing_bell'
     );
+  });
+  const [restTimerMode, setRestTimerMode] = useState<RestTimerMode>(() => {
+    return localStorage.getItem(STORAGE_KEYS.restTimerMode) === 'passive'
+      ? 'passive'
+      : 'active';
   });
 
   // Week Start Preference: 0 = Domingo, 1 = Segunda-feira
@@ -219,18 +197,18 @@ export const App: React.FC = () => {
   const [workoutSheetExpanded, setWorkoutSheetExpanded] = useState(true);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
 
-  // Rest Timer & Passive Notification States (Melhoria 1)
-  const [restRemaining, setRestRemaining] = useState<number>(0);
-  const [restTotal, setRestTotal] = useState<number>(DEFAULT_REST_SECONDS);
-  const [restSuggestionToast, setRestSuggestionToast] = useState<{
-    exerciseTitle: string;
-    restText: string;
-    id: number;
+  // Rest Timer (timestamp-based) & Isometric / Replace / Check-in Modals
+  const restTimer = useRestTimer({ mode: restTimerMode, sound: timerSound });
+  const [workoutFeedbackToast, setWorkoutFeedbackToast] = useState<string | null>(
+    null
+  );
+  const [showIsometricModal, setShowIsometricModal] = useState(false);
+  const [replaceTarget, setReplaceTarget] = useState<{
+    exerciseInstance: WorkoutExercise;
+    meta: Exercise;
   } | null>(null);
-
-  // Active workout feedback toast & exercise menu (Melhoria 2)
-  const [workoutFeedbackToast, setWorkoutFeedbackToast] = useState<string | null>(null);
-  const [activeExerciseMenuId, setActiveExerciseMenuId] = useState<string | null>(null);
+  const [pendingCheckInWorkout, setPendingCheckInWorkout] =
+    useState<CompletedWorkout | null>(null);
 
   // Modals State
   const [inspectExercise, setInspectExercise] = useState<Exercise | null>(null);
@@ -326,6 +304,11 @@ export const App: React.FC = () => {
     return map;
   }, [allExercises]);
 
+  const currentBodyWeightKg = useMemo(
+    () => getCurrentBodyWeightKg(measurements),
+    [measurements]
+  );
+
   // Persist to LocalStorage
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -335,6 +318,10 @@ export const App: React.FC = () => {
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.timerSound, timerSound);
   }, [timerSound]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.restTimerMode, restTimerMode);
+  }, [restTimerMode]);
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.weekStartsOn, String(weekStartsOn));
@@ -389,6 +376,7 @@ export const App: React.FC = () => {
         weekStartsOn,
         timerSound,
         theme,
+        restTimerMode,
       },
     }),
     [
@@ -400,6 +388,7 @@ export const App: React.FC = () => {
       weekStartsOn,
       timerSound,
       theme,
+      restTimerMode,
     ]
   );
 
@@ -429,6 +418,7 @@ export const App: React.FC = () => {
         weekStartsOn: 1,
         timerSound: 'boxing_bell',
         theme: 'dark',
+        restTimerMode: 'active',
       },
     },
     applyRemoteState: useCallback((next) => {
@@ -442,6 +432,8 @@ export const App: React.FC = () => {
           setWeekStartsOn(next.settings.weekStartsOn);
         if (next.settings.timerSound) setTimerSound(next.settings.timerSound);
         if (next.settings.theme) setTheme(next.settings.theme);
+        if (next.settings.restTimerMode)
+          setRestTimerMode(next.settings.restTimerMode);
       }
     }, []),
     resetLocalData: useCallback(() => {
@@ -452,6 +444,7 @@ export const App: React.FC = () => {
       setUserProfile(INITIAL_USER_PROFILE);
       setWeekStartsOn(1);
       setTimerSound('boxing_bell');
+      setRestTimerMode('active');
     }, []),
   });
 
@@ -473,17 +466,6 @@ export const App: React.FC = () => {
     return () => clearInterval(interval);
   }, [activeWorkout]);
 
-  // Helper to format suggested rest time (e.g. "1 minuto", "1:30 min", "45s")
-  const formatSuggestedRest = (seconds: number): string => {
-    if (seconds <= 0) return 'Livre';
-    if (seconds < 60) return `${seconds}s`;
-    if (seconds === 60) return '1 minuto';
-    if (seconds % 60 === 0) return `${seconds / 60} minutos`;
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
-    return `${mins}:${String(secs).padStart(2, '0')} min`;
-  };
-
   // Helper to get user initials
   const getUserInitials = (name: string) => {
     const parts = name.trim().split(/\s+/);
@@ -493,22 +475,12 @@ export const App: React.FC = () => {
     return name.slice(0, 2).toUpperCase() || 'TT';
   };
 
-  // Helper to get previous best/recent weight & reps for an exercise
-  const getPreviousSetReference = (
-    exerciseId: string,
-    setIndex: number
-  ): string => {
-    for (const w of workouts) {
-      const found = w.exercises.find(
-        (e: WorkoutExercise) => e.exerciseId === exerciseId
-      );
-      if (found && found.sets[setIndex] && found.sets[setIndex].completed) {
-        const s = found.sets[setIndex];
-        return `${s.weightKg ?? 0}kg × ${s.reps ?? 0}`;
-      }
-    }
-    return '—';
-  };
+  const showSessionToast = useCallback((msg: string) => {
+    setWorkoutFeedbackToast(msg);
+    window.setTimeout(() => {
+      setWorkoutFeedbackToast((curr) => (curr === msg ? null : curr));
+    }, 4000);
+  }, []);
 
   // Start an empty workout or from a routine
   const startWorkout = (routine?: Routine) => {
@@ -517,6 +489,8 @@ export const App: React.FC = () => {
           ...re,
           id: `live-ex-${Date.now()}-${idx}`,
           restTimerSeconds: re.restTimerSeconds || DEFAULT_REST_SECONDS,
+          isAssisted:
+            re.isAssisted ?? isAssistedExerciseMeta(exerciseMap[re.exerciseId]),
           sets: re.sets.map((s: WorkoutSet, sIdx: number) => ({
             ...s,
             id: `live-set-${Date.now()}-${idx}-${sIdx}`,
@@ -531,39 +505,31 @@ export const App: React.FC = () => {
       startTime: Date.now(),
       exercises: clonedExercises,
     };
+    restTimer.skipRest();
     setActiveWorkout(session);
     setWorkoutSheetExpanded(true);
-    setRestTotal(DEFAULT_REST_SECONDS);
     playHevySound('set_complete_low');
   };
 
   const addExerciseToActiveWorkout = (exercise: Exercise) => {
-    const defaultSets: WorkoutSet[] = [
-      {
-        id: `set-${Date.now()}-1`,
-        type: 'normal',
-        weightKg: 40,
-        reps: 10,
-        rpe: 8,
-        completed: false,
-      },
-      {
-        id: `set-${Date.now()}-2`,
-        type: 'normal',
-        weightKg: 40,
-        reps: 10,
-        rpe: 8.5,
-        completed: false,
-      },
-      {
-        id: `set-${Date.now()}-3`,
-        type: 'normal',
-        weightKg: 40,
-        reps: 10,
-        rpe: 9,
-        completed: false,
-      },
-    ];
+    const isAssisted = isAssistedExerciseMeta(exercise);
+    const hasHistory = workouts.some((w) =>
+      w.exercises.some(
+        (we) =>
+          we.exerciseId === exercise.id &&
+          we.sets.some((s) => s.completed && s.type !== 'warmup')
+      )
+    );
+
+    const defaultSets: WorkoutSet[] = [0, 1, 2].map((i) => ({
+      id: `set-${Date.now()}-${i + 1}`,
+      type: 'normal',
+      weightKg: hasHistory ? null : isAssisted ? -20 : 40,
+      reps: hasHistory ? null : 10,
+      rir: null,
+      rpe: null,
+      completed: false,
+    }));
 
     const newEntry: WorkoutExercise = {
       id: `live-ex-${Date.now()}`,
@@ -571,6 +537,7 @@ export const App: React.FC = () => {
       notes: '',
       restTimerSeconds: DEFAULT_REST_SECONDS, // Default 60s (01:00)
       supersetGroup: null,
+      isAssisted,
       sets: defaultSets,
     };
 
@@ -591,137 +558,167 @@ export const App: React.FC = () => {
     });
   };
 
-  const updateSetField = (
-    exerciseInstanceId: string,
-    setId: string,
-    updater: (s: WorkoutSet) => WorkoutSet
-  ) => {
-    if (!activeWorkout) return;
-    setActiveWorkout({
-      ...activeWorkout,
-      exercises: activeWorkout.exercises.map((ex: WorkoutExercise) => {
-        if (ex.id !== exerciseInstanceId) return ex;
-        return {
-          ...ex,
-          sets: ex.sets.map((s: WorkoutSet) => (s.id === setId ? updater(s) : s)),
-        };
-      }),
-    });
-  };
-
   const handleToggleSetComplete = (
     exInstance: WorkoutExercise,
-    setItem: WorkoutSet
+    setItem: WorkoutSet,
+    ghost: GhostSetReference | null
   ) => {
     const nextCompleted = !setItem.completed;
-    updateSetField(exInstance.id, setItem.id, (s) => ({
-      ...s,
-      completed: nextCompleted,
-    }));
+    const isAssisted = Boolean(exInstance.isAssisted);
+
+    let resolvedWeight = setItem.weightKg;
+    let resolvedReps = setItem.reps;
+    let resolvedRir = setItem.rir;
+    let resolvedRpe = setItem.rpe;
+
+    if (nextCompleted && ghost) {
+      if (
+        resolvedWeight === null ||
+        resolvedWeight === undefined ||
+        (!isAssisted &&
+          resolvedWeight === 0 &&
+          ghost.weightKg !== null &&
+          ghost.weightKg > 0)
+      ) {
+        resolvedWeight = ghost.weightKg;
+      }
+      if (resolvedReps === null || resolvedReps === undefined || resolvedReps === 0) {
+        resolvedReps = ghost.reps;
+      }
+      if (resolvedRir == null && ghost.rir != null) {
+        resolvedRir = ghost.rir;
+        resolvedRpe = rirToRpe(ghost.rir);
+      }
+    }
+
+    setActiveWorkout((prev) => {
+      if (!prev) return null;
+      return {
+        ...prev,
+        exercises: prev.exercises.map((ex) => {
+          if (ex.id !== exInstance.id) return ex;
+          return {
+            ...ex,
+            sets: ex.sets.map((s) =>
+              s.id === setItem.id
+                ? {
+                    ...s,
+                    weightKg: resolvedWeight,
+                    reps: resolvedReps,
+                    rir: resolvedRir,
+                    rpe: resolvedRpe,
+                    completed: nextCompleted,
+                  }
+                : s
+            ),
+          };
+        }),
+      };
+    });
 
     if (nextCompleted) {
-      let historicalMax = 0;
-      workouts.forEach((w: CompletedWorkout) => {
-        w.exercises.forEach((we: WorkoutExercise) => {
-          if (we.exerciseId === exInstance.exerciseId) {
-            we.sets.forEach((oldSet: WorkoutSet) => {
-              if (oldSet.completed && (oldSet.weightKg || 0) > historicalMax) {
-                historicalMax = oldSet.weightKg || 0;
-              }
-            });
-          }
-        });
-      });
-
-      if ((setItem.weightKg || 0) > historicalMax && (setItem.weightKg || 0) > 0) {
-        playHevySound('livepr_normal');
+      const updatedSet: WorkoutSet = {
+        ...setItem,
+        weightKg: resolvedWeight,
+        reps: resolvedReps,
+        completed: true,
+      };
+      if (setItem.type === 'warmup') {
+        playHevySound('set_complete_low');
       } else {
-        playHevySound('set_complete_high');
+        const historicalBest = getHistoricalBestWeight(
+          workouts,
+          exInstance.exerciseId,
+          isAssisted
+        );
+        if (isWorkingSetPR(updatedSet, historicalBest, isAssisted)) {
+          playHevySound('livepr_normal');
+        } else {
+          playHevySound('set_complete_high');
+        }
       }
 
-      // Notificação passiva de descanso planejado (sem cronômetro regressivo intrusivo)
-      const targetRest = exInstance.restTimerSeconds || DEFAULT_REST_SECONDS;
+      const exercisesSnapshot = activeWorkout?.exercises || [];
+      const supersetInfo = getSupersetSequenceInfo(
+        exercisesSnapshot,
+        exInstance.id
+      );
       const meta = exerciseMap[exInstance.exerciseId];
-      const toastId = Date.now();
-      setRestSuggestionToast({
-        exerciseTitle: meta?.title || 'Exercício',
-        restText: formatSuggestedRest(targetRest),
-        id: toastId,
-      });
+      const targetRest = exInstance.restTimerSeconds || DEFAULT_REST_SECONDS;
 
-      // Desaparece sozinho após 4.5 segundos sem exigir clique nem interromper navegação
-      setTimeout(() => {
-        setRestSuggestionToast((curr) => (curr?.id === toastId ? null : curr));
-      }, 4500);
+      if (
+        supersetInfo.isSuperset &&
+        !supersetInfo.isLastInGroup &&
+        supersetInfo.nextExerciseInGroup
+      ) {
+        const partnerMeta =
+          exerciseMap[supersetInfo.nextExerciseInGroup.exerciseId];
+        restTimer.startRest(15, {
+          label: `Biset ${supersetInfo.slotLabel} → ${partnerMeta?.title || 'Próximo'}`,
+          nextHint: `Ir direto para ${partnerMeta?.title || '4B'}`,
+          isTransition: true,
+          targetExerciseId: supersetInfo.nextExerciseInGroup.id,
+        });
+      } else if (
+        supersetInfo.isSuperset &&
+        supersetInfo.isLastInGroup &&
+        supersetInfo.firstExerciseInGroup
+      ) {
+        const firstMeta =
+          exerciseMap[supersetInfo.firstExerciseInGroup.exerciseId];
+        restTimer.startRest(targetRest, {
+          label: `Descanso Biset (${meta?.title || supersetInfo.slotLabel})`,
+          nextHint: `Próxima rodada: ${firstMeta?.title || '4A'}`,
+          targetExerciseId: supersetInfo.firstExerciseInGroup.id,
+        });
+      } else {
+        restTimer.startRest(targetRest, {
+          label: meta?.title || 'Descanso',
+        });
+      }
     }
   };
 
-  // Melhoria 2: Exclusão de Exercício Restrita à Sessão de Treino Ativa (Desvinculada do Template)
+  // Exclusão de Exercício Restrita à Sessão de Treino Ativa (Desvinculada do Template)
   const handleRemoveExerciseFromActiveSession = (exInstance: WorkoutExercise) => {
     if (!activeWorkout) return;
     const meta = exerciseMap[exInstance.exerciseId];
     const exName = meta?.title || 'Exercício';
 
-    // Remove exclusivamente da sessão em andamento (activeWorkout).
-    // A Rotina Padrão (Template) salva no banco de dados e no state routines NÃO sofre nenhuma alteração!
     setActiveWorkout({
       ...activeWorkout,
       exercises: activeWorkout.exercises.filter((item) => item.id !== exInstance.id),
     });
 
-    // Feedback visual imediato reforçando que a rotina padrão não foi alterada
-    setWorkoutFeedbackToast(
+    showSessionToast(
       `"${exName}" removido desta sessão. Sua rotina padrão não foi alterada.`
     );
-
-    setTimeout(() => {
-      setWorkoutFeedbackToast((curr) =>
-        curr?.includes(exName) ? null : curr
-      );
-    }, 4000);
   };
 
-  const handleCycleSetType = (exerciseInstanceId: string, setItem: WorkoutSet) => {
-    const idx = SET_TYPE_ORDER.indexOf(setItem.type);
-    const nextType = SET_TYPE_ORDER[(idx + 1) % SET_TYPE_ORDER.length];
-    updateSetField(exerciseInstanceId, setItem.id, (s) => ({
-      ...s,
-      type: nextType,
-    }));
-  };
-
-  const handleAddSet = (exerciseInstanceId: string) => {
-    if (!activeWorkout) return;
-    setActiveWorkout({
-      ...activeWorkout,
-      exercises: activeWorkout.exercises.map((ex: WorkoutExercise) => {
-        if (ex.id !== exerciseInstanceId) return ex;
-        const lastSet = ex.sets[ex.sets.length - 1];
-        const newSet: WorkoutSet = {
-          id: `set-${Date.now()}-${ex.sets.length + 1}`,
-          type: 'normal',
-          weightKg: lastSet ? lastSet.weightKg : 40,
-          reps: lastSet ? lastSet.reps : 10,
-          rpe: lastSet ? lastSet.rpe : 8,
-          completed: false,
-        };
-        return { ...ex, sets: [...ex.sets, newSet] };
-      }),
+  // Substituição em 1 toque restrita à Sessão Ativa (Rotina padrão intacta)
+  const handleReplaceExerciseInActiveSession = (
+    exerciseInstanceId: string,
+    replacement: Exercise
+  ) => {
+    setActiveWorkout((prev) => {
+      if (!prev) return null;
+      return {
+        ...prev,
+        exercises: prev.exercises.map((item) => {
+          if (item.id !== exerciseInstanceId) return item;
+          return {
+            ...item,
+            exerciseId: replacement.id,
+            isAssisted: isAssistedExerciseMeta(replacement),
+            sets: item.sets.map((s) => ({ ...s, completed: false })),
+          };
+        }),
+      };
     });
-  };
 
-  const handleRemoveSet = (exerciseInstanceId: string, setId: string) => {
-    if (!activeWorkout) return;
-    setActiveWorkout({
-      ...activeWorkout,
-      exercises: activeWorkout.exercises.map((ex: WorkoutExercise) => {
-        if (ex.id !== exerciseInstanceId) return ex;
-        return {
-          ...ex,
-          sets: ex.sets.filter((s: WorkoutSet) => s.id !== setId),
-        };
-      }),
-    });
+    showSessionToast(
+      `Substituído por "${replacement.title}" apenas nesta sessão. Rotina padrão intacta.`
+    );
   };
 
   const handleInjectWarmupSets = (
@@ -738,7 +735,8 @@ export const App: React.FC = () => {
           type: 'warmup',
           weightKg: w.weightKg,
           reps: w.reps,
-          rpe: 6,
+          rpe: null,
+          rir: null,
           completed: false,
         }));
         return {
@@ -756,36 +754,12 @@ export const App: React.FC = () => {
     );
     if (completedSetsCount === 0) {
       alert(
-        'Marque pelo menos 1 série como concluída (✓) antes de finalizar o treino!'
+        'Marque pelo menos 1 série efetiva como concluída (✓) antes de finalizar o treino!'
       );
       return;
     }
 
-    let prs = 0;
-    activeWorkout.exercises.forEach((ex: WorkoutExercise) => {
-      let bestPrev = 0;
-      workouts.forEach((w: CompletedWorkout) => {
-        w.exercises.forEach((we: WorkoutExercise) => {
-          if (we.exerciseId === ex.exerciseId) {
-            we.sets.forEach((s: WorkoutSet) => {
-              if (s.completed && (s.weightKg || 0) > bestPrev) {
-                bestPrev = s.weightKg || 0;
-              }
-            });
-          }
-        });
-      });
-      const sessionMax = Math.max(
-        0,
-        ...ex.sets
-          .filter((s: WorkoutSet) => s.completed)
-          .map((s: WorkoutSet) => s.weightKg || 0)
-      );
-      if (sessionMax > bestPrev && sessionMax > 0) {
-        prs += 1;
-      }
-    });
-
+    const prs = countSessionPRs(activeWorkout.exercises, workouts);
     const now = Date.now();
     const formattedDate = new Date(now).toLocaleDateString('pt-BR', {
       day: '2-digit',
@@ -794,7 +768,10 @@ export const App: React.FC = () => {
       minute: '2-digit',
     });
 
-    const totalVolume = calculateExercisesVolume(activeWorkout.exercises);
+    const totalVolume = calculateExercisesVolume(
+      activeWorkout.exercises,
+      currentBodyWeightKg
+    );
     const finalized: CompletedWorkout = {
       id: activeWorkout.id,
       title: activeWorkout.title,
@@ -817,12 +794,31 @@ export const App: React.FC = () => {
       exercises: activeWorkout.exercises,
     };
 
-    setWorkouts([finalized, ...workouts]);
+    setWorkouts((prev) => [finalized, ...prev]);
     setActiveWorkout(null);
-    setRestRemaining(0);
-    setRestTotal(DEFAULT_REST_SECONDS);
-    setCompletedSummary(finalized);
+    restTimer.skipRest();
+    setPendingCheckInWorkout(finalized);
     setActiveTab('feed');
+  };
+
+  const handleSavePostWorkoutCheckIn = (checkIn: PostWorkoutCheckIn) => {
+    if (!pendingCheckInWorkout) return;
+    const updated: CompletedWorkout = {
+      ...pendingCheckInWorkout,
+      checkIn,
+    };
+    setWorkouts((prev) =>
+      prev.map((w) => (w.id === updated.id ? updated : w))
+    );
+    setPendingCheckInWorkout(null);
+    setCompletedSummary(updated);
+  };
+
+  const handleSkipPostWorkoutCheckIn = () => {
+    if (!pendingCheckInWorkout) return;
+    const summaryTarget = pendingCheckInWorkout;
+    setPendingCheckInWorkout(null);
+    setCompletedSummary(summaryTarget);
   };
 
   // Delete a workout post from history
@@ -900,12 +896,18 @@ export const App: React.FC = () => {
   const lifetimeStats = useMemo(() => {
     const totalVolume = workouts.reduce(
       (acc: number, w: CompletedWorkout) =>
-        acc + (w.volumeKg || calculateExercisesVolume(w.exercises)),
+        acc +
+        (w.exercises.length > 0
+          ? calculateExercisesVolume(w.exercises, currentBodyWeightKg)
+          : w.volumeKg),
       0
     );
     const totalSets = workouts.reduce(
       (acc: number, w: CompletedWorkout) =>
-        acc + (w.totalSets || calculateExercisesCompletedSets(w.exercises)),
+        acc +
+        (w.exercises.length > 0
+          ? calculateExercisesCompletedSets(w.exercises)
+          : w.totalSets),
       0
     );
     const allWorkoutExercises = workouts.flatMap(
@@ -923,7 +925,7 @@ export const App: React.FC = () => {
       muscleCounts,
       equivalence,
     };
-  }, [workouts, exerciseMap]);
+  }, [workouts, exerciseMap, currentBodyWeightKg]);
 
   // ==================== WEEK TAB ANALYTICS ====================
   const weeklyReport = useMemo(() => {
@@ -945,12 +947,19 @@ export const App: React.FC = () => {
     });
 
     const weekVolume = weekWorkouts.reduce(
-      (acc, w) => acc + (w.volumeKg || calculateExercisesVolume(w.exercises)),
+      (acc, w) =>
+        acc +
+        (w.exercises.length > 0
+          ? calculateExercisesVolume(w.exercises, currentBodyWeightKg)
+          : w.volumeKg),
       0
     );
     const weekSets = weekWorkouts.reduce(
       (acc, w) =>
-        acc + (w.totalSets || calculateExercisesCompletedSets(w.exercises)),
+        acc +
+        (w.exercises.length > 0
+          ? calculateExercisesCompletedSets(w.exercises)
+          : w.totalSets),
       0
     );
     const weekDuration = weekWorkouts.reduce(
@@ -970,11 +979,7 @@ export const App: React.FC = () => {
       const meta = exerciseMap[ex.exerciseId];
       if (!meta) return;
       const m = meta.muscle_group;
-      const v = ex.sets.reduce(
-        (sAcc, s) =>
-          s.completed ? sAcc + (s.weightKg || 0) * (s.reps || 0) : sAcc,
-        0
-      );
+      const v = calculateExercisesVolume([ex], currentBodyWeightKg);
       weekMuscleVolume[m] = (weekMuscleVolume[m] || 0) + v;
     });
 
@@ -993,7 +998,11 @@ export const App: React.FC = () => {
           (w.timestamp || 0) <= dayEnd.getTime()
       );
       const dayVol = dayWorkouts.reduce(
-        (acc, w) => acc + (w.volumeKg || calculateExercisesVolume(w.exercises)),
+        (acc, w) =>
+          acc +
+          (w.exercises.length > 0
+            ? calculateExercisesVolume(w.exercises, currentBodyWeightKg)
+            : w.volumeKg),
         0
       );
       const isToday = d.toDateString() === now.toDateString();
@@ -1032,7 +1041,7 @@ export const App: React.FC = () => {
       untrainedMuscles,
       equivalence: weekVolume > 0 ? getVolumeComparison(weekVolume) : null,
     };
-  }, [workouts, weekStartsOn, exerciseMap]);
+  }, [workouts, weekStartsOn, exerciseMap, currentBodyWeightKg]);
 
   // ==================== AUTH GATE & MANDATORY LOGIN ====================
   // Enquanto o Supabase inicializa a sessão salva no dispositivo
@@ -1318,9 +1327,13 @@ export const App: React.FC = () => {
               ) : (
                 workouts.map((w: CompletedWorkout) => {
                   const vol =
-                    w.volumeKg || calculateExercisesVolume(w.exercises);
+                    w.exercises.length > 0
+                      ? calculateExercisesVolume(w.exercises, currentBodyWeightKg)
+                      : w.volumeKg;
                   const setsCount =
-                    w.totalSets || calculateExercisesCompletedSets(w.exercises);
+                    w.exercises.length > 0
+                      ? calculateExercisesCompletedSets(w.exercises)
+                      : w.totalSets;
                   const workoutMuscles = computeMuscleDistributionFromExercises(
                     w.exercises,
                     exerciseMap
@@ -1532,15 +1545,17 @@ export const App: React.FC = () => {
                           const meta = exerciseMap[we.exerciseId];
                           if (!meta) return null;
                           const completedSets = we.sets.filter(
-                            (s: WorkoutSet) => s.completed
+                            (s: WorkoutSet) => s.completed && s.type !== 'warmup'
                           );
-                          const bestSet = completedSets.reduce(
-                            (best: WorkoutSet | undefined, cur: WorkoutSet) =>
-                              (cur.weightKg || 0) > (best?.weightKg || 0)
-                                ? cur
-                                : best,
-                            completedSets[0]
-                          );
+                          const bestSet = completedSets.reduce<
+                            WorkoutSet | undefined
+                          >((best, cur) => {
+                            if (!best) return cur;
+                            return (cur.weightKg ?? -Infinity) >
+                              (best.weightKg ?? -Infinity)
+                              ? cur
+                              : best;
+                          }, undefined);
                           return (
                             <div
                               key={we.id}
@@ -1613,13 +1628,42 @@ export const App: React.FC = () => {
                                     flexShrink: 0,
                                   }}
                                 >
-                                  Melhor: {bestSet.weightKg} kg × {bestSet.reps}
+                                  Melhor:{' '}
+                                  {formatWeightLabel(
+                                    bestSet.weightKg,
+                                    Boolean(we.isAssisted)
+                                  )}{' '}
+                                  × {bestSet.reps ?? 0}
                                 </span>
                               )}
                             </div>
                           );
                         })}
                       </div>
+
+                      {w.checkIn && !w.checkIn.skipped && (
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            gap: 6,
+                            padding: '6px 10px',
+                            borderRadius: 9,
+                            backgroundColor: 'var(--hevy-elevated)',
+                            fontSize: 11,
+                            color: 'var(--hevy-text-secondary)',
+                            fontWeight: 600,
+                          }}
+                        >
+                          <span>Lombar {w.checkIn.lowerBackPain}/10</span>
+                          <span>•</span>
+                          <span>Cervical {w.checkIn.neckPain}/10</span>
+                          <span>•</span>
+                          <span>Sono {w.checkIn.sleepHours}h</span>
+                          <span>•</span>
+                          <span>Energia {w.checkIn.energyLevel}/5</span>
+                        </div>
+                      )}
 
                       {/* Volume Badge Strip */}
                       {eq && (
@@ -1844,14 +1888,42 @@ export const App: React.FC = () => {
                 >
                   Início Rápido
                 </div>
-                <button
-                  type="button"
-                  className="hevy-btn-primary"
-                  style={{ width: '100%', padding: '14px', fontSize: 15 }}
-                  onClick={() => startWorkout()}
-                >
-                  <Plus size={18} /> Iniciar Treino Vazio
-                </button>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="hevy-btn-primary"
+                    style={{ width: '100%', minHeight: 48, fontSize: 15 }}
+                    onClick={() => startWorkout()}
+                  >
+                    <Plus size={18} /> Iniciar Treino Vazio
+                  </button>
+                  <button
+                    type="button"
+                    className="hevy-btn-secondary"
+                    style={{
+                      width: '100%',
+                      minHeight: 46,
+                      fontSize: 13,
+                      justifyContent: 'space-between',
+                      padding: '0 14px',
+                    }}
+                    onClick={() => setShowIsometricModal(true)}
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <Timer size={16} color="var(--hevy-blue)" />
+                      Timer Isométrico • Vacuum &amp; Postura
+                    </span>
+                    <span
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 700,
+                        color: 'var(--hevy-blue)',
+                      }}
+                    >
+                      15 / 20 / 30s
+                    </span>
+                  </button>
+                </div>
               </div>
 
               <div
@@ -3297,13 +3369,26 @@ export const App: React.FC = () => {
           )}
         </main>
 
-        {/* ==================== FLOATING MINI WORKOUT BAR ==================== */}
+        {/* ==================== FLOATING MINI WORKOUT BAR & MINIMIZED REST PILL ==================== */}
+        {activeWorkout && !workoutSheetExpanded && restTimer.activeTimer && (
+          <RestTimerPill
+            timer={restTimer.activeTimer}
+            remainingSeconds={restTimer.remainingSeconds}
+            isSheetExpanded={false}
+            onAdjust={restTimer.adjustRest}
+            onSelectPreset={restTimer.setPreset}
+            onSkip={restTimer.skipRest}
+          />
+        )}
+
         {activeWorkout && !workoutSheetExpanded && (
           <div
             onClick={() => setWorkoutSheetExpanded(true)}
             style={{
               position: 'absolute',
-              bottom: 'calc(68px + var(--safe-bottom))',
+              bottom: restTimer.activeTimer
+                ? 'calc(184px + var(--safe-bottom))'
+                : 'calc(68px + var(--safe-bottom))',
               left: 12,
               right: 12,
               backgroundColor: 'var(--hevy-card)',
@@ -3348,1280 +3433,63 @@ export const App: React.FC = () => {
 
         {/* ==================== FULL LIVE WORKOUT SHEET ==================== */}
         {activeWorkout && workoutSheetExpanded && (
-          <div
-            style={{
-              position: 'absolute',
-              inset: 0,
-              backgroundColor: 'var(--hevy-bg)',
-              zIndex: 50,
-              display: 'flex',
-              flexDirection: 'column',
+          <ActiveWorkoutSheet
+            activeWorkout={activeWorkout}
+            setActiveWorkout={setActiveWorkout}
+            workouts={workouts}
+            exerciseMap={exerciseMap}
+            bodyWeightKg={currentBodyWeightKg}
+            elapsedSeconds={elapsedSeconds}
+            restTimer={restTimer.activeTimer}
+            restRemainingSeconds={restTimer.remainingSeconds}
+            passiveToast={restTimer.passiveToast}
+            onDismissPassiveToast={restTimer.dismissPassiveToast}
+            onAdjustRest={restTimer.adjustRest}
+            onSelectRestPreset={restTimer.setPreset}
+            onSkipRest={restTimer.skipRest}
+            feedbackToast={workoutFeedbackToast}
+            onShowFeedbackToast={showSessionToast}
+            onDismissFeedbackToast={() => setWorkoutFeedbackToast(null)}
+            onMinimize={() => setWorkoutSheetExpanded(false)}
+            onFinish={handleFinishWorkout}
+            onDiscard={() => {
+              if (confirm('Descartar o treino em andamento?')) {
+                setActiveWorkout(null);
+                restTimer.skipRest();
+              }
             }}
-          >
-            <div
-              style={{
-                padding: '12px 14px',
-                backgroundColor: 'var(--hevy-surface-1)',
-                borderBottom: '1px solid var(--hevy-border)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 8,
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => setWorkoutSheetExpanded(false)}
-                className="hevy-btn-secondary"
-                style={{ padding: '7px 10px' }}
-                title="Minimizar treino"
-              >
-                <ChevronDown size={18} />
-              </button>
-
-              <div style={{ textAlign: 'center', flex: 1, minWidth: 0 }}>
-                <input
-                  type="text"
-                  value={activeWorkout.title}
-                  onChange={(e) =>
-                    setActiveWorkout({ ...activeWorkout, title: e.target.value })
-                  }
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    outline: 'none',
-                    fontWeight: 700,
-                    fontSize: 15,
-                    textAlign: 'center',
-                    width: '100%',
-                  }}
-                />
-                <div
-                  style={{
-                    fontSize: 12,
-                    color: 'var(--hevy-blue)',
-                    fontWeight: 700,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 8,
-                  }}
-                >
-                  <span>⏱️ {formatTimerMMSS(elapsedSeconds)}</span>
-                  <span>•</span>
-                  <span>
-                    {calculateExercisesVolume(
-                      activeWorkout.exercises
-                    ).toLocaleString('pt-BR')}{' '}
-                    kg
-                  </span>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                className="hevy-btn-primary"
-                style={{ padding: '8px 14px', fontSize: 13 }}
-                onClick={handleFinishWorkout}
-              >
-                Finalizar
-              </button>
-            </div>
-
-            {/* Notificação Passiva de Descanso (Sem cronômetro regressivo intrusivo, sem bloquear tela) */}
-            {restSuggestionToast && (
-              <div
-                style={{
-                  margin: '8px 14px 0',
-                  padding: '9px 14px',
-                  borderRadius: 10,
-                  backgroundColor: 'rgba(0, 114, 245, 0.12)',
-                  border: '1px solid rgba(0, 114, 245, 0.35)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 10,
-                  color: 'var(--hevy-text)',
-                  fontSize: 13,
-                  fontWeight: 600,
-                }}
-              >
-                <Clock size={16} color="var(--hevy-blue)" style={{ flexShrink: 0 }} />
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <span style={{ color: 'var(--hevy-text-secondary)', fontSize: 11, fontWeight: 500 }}>
-                    {restSuggestionToast.exerciseTitle} •{' '}
-                  </span>
-                  <span>
-                    Descanso sugerido: <strong style={{ color: 'var(--hevy-blue)' }}>{restSuggestionToast.restText}</strong>
-                  </span>
-                </div>
-              </div>
-            )}
-
-            {/* Feedback Visual: Exercício Removido da Sessão Ativa (Rotina Padrão Intacta) */}
-            {workoutFeedbackToast && (
-              <div
-                style={{
-                  margin: '8px 14px 0',
-                  padding: '9px 14px',
-                  borderRadius: 10,
-                  backgroundColor: 'rgba(42, 204, 88, 0.14)',
-                  border: '1px solid rgba(42, 204, 88, 0.4)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 10,
-                  color: 'var(--hevy-text)',
-                  fontSize: 12,
-                  fontWeight: 600,
-                }}
-              >
-                <ShieldCheck size={16} color="var(--hevy-green)" style={{ flexShrink: 0 }} />
-                <span style={{ flex: 1 }}>{workoutFeedbackToast}</span>
-                <button
-                  type="button"
-                  onClick={() => setWorkoutFeedbackToast(null)}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    color: 'var(--hevy-text-muted)',
-                    cursor: 'pointer',
-                    padding: 2,
-                    display: 'flex',
-                    alignItems: 'center',
-                  }}
-                >
-                  <X size={14} />
-                </button>
-              </div>
-            )}
-
-            <div
-              style={{
-                flex: 1,
-                overflowY: 'auto',
-                padding: 14,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 14,
-              }}
-            >
-              {activeWorkout.exercises.map((exInstance: WorkoutExercise) => {
-                const meta = exerciseMap[exInstance.exerciseId];
-                if (!meta) return null;
-                const firstWeight = exInstance.sets[0]?.weightKg || 60;
-                const exRest =
-                  exInstance.restTimerSeconds || DEFAULT_REST_SECONDS;
-
-                return (
-                  <div
-                    key={exInstance.id}
-                    className="hevy-card"
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 10,
-                      borderLeft: exInstance.supersetGroup
-                        ? '4px solid var(--hevy-purple)'
-                        : undefined,
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        gap: 8,
-                      }}
-                    >
-                      <div
-                        onClick={() => setInspectExercise(meta)}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 10,
-                          cursor: 'pointer',
-                          minWidth: 0,
-                        }}
-                      >
-                        {meta.thumbnail_url && (
-                          <img
-                            src={meta.thumbnail_url}
-                            alt={meta.title}
-                            style={{
-                              width: 40,
-                              height: 40,
-                              borderRadius: 8,
-                              objectFit: 'cover',
-                              backgroundColor: '#FFF',
-                              flexShrink: 0,
-                            }}
-                          />
-                        )}
-                        <div style={{ minWidth: 0 }}>
-                          <div
-                            style={{
-                              fontWeight: 700,
-                              fontSize: 15,
-                              color: 'var(--hevy-blue)',
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: 5,
-                            }}
-                          >
-                            <span
-                              style={{
-                                whiteSpace: 'nowrap',
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                              }}
-                            >
-                              {meta.title}
-                            </span>
-                            <Info size={13} />
-                          </div>
-                          <div
-                            style={{
-                              fontSize: 11,
-                              color: 'var(--hevy-text-muted)',
-                            }}
-                          >
-                            {MUSCLE_LABELS[meta.muscle_group] ||
-                              meta.muscle_group}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div style={{ display: 'flex', gap: 5, flexShrink: 0 }}>
-                        {/* Descanso Planejado do Exercício (Toque para alterar o tempo sugerido) */}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const curIdx = REST_PRESETS.indexOf(exRest);
-                            const nextRest =
-                              REST_PRESETS[
-                                (curIdx + 1) % REST_PRESETS.length
-                              ] || DEFAULT_REST_SECONDS;
-                            setActiveWorkout({
-                              ...activeWorkout,
-                              exercises: activeWorkout.exercises.map((item) =>
-                                item.id === exInstance.id
-                                  ? { ...item, restTimerSeconds: nextRest }
-                                  : item
-                              ),
-                            });
-                          }}
-                          title="Descanso sugerido para este exercício (toque para alterar)"
-                          style={{
-                            background: 'var(--hevy-elevated)',
-                            color: 'var(--hevy-text-secondary)',
-                            border: 'none',
-                            borderRadius: 8,
-                            padding: '6px 8px',
-                            fontSize: 11,
-                            fontWeight: 700,
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 4,
-                          }}
-                        >
-                          <Clock size={12} color="var(--hevy-blue)" />
-                          {formatSuggestedRest(exRest)}
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveWorkout({
-                              ...activeWorkout,
-                              exercises: activeWorkout.exercises.map(
-                                (item: WorkoutExercise) =>
-                                  item.id === exInstance.id
-                                    ? {
-                                        ...item,
-                                        supersetGroup: item.supersetGroup
-                                          ? null
-                                          : 1,
-                                      }
-                                    : item
-                              ),
-                            });
-                          }}
-                          title="Alternar Bi-set / Superset"
-                          style={{
-                            background: exInstance.supersetGroup
-                              ? 'var(--hevy-purple-soft)'
-                              : 'var(--hevy-elevated)',
-                            color: exInstance.supersetGroup
-                              ? 'var(--hevy-purple)'
-                              : 'var(--hevy-text-secondary)',
-                            border: 'none',
-                            borderRadius: 8,
-                            padding: '6px 8px',
-                            fontSize: 11,
-                            fontWeight: 700,
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 4,
-                          }}
-                        >
-                          <Link2 size={13} />
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setPlateCalcTarget({
-                              exerciseInstanceId: exInstance.id,
-                              initialWeight: firstWeight,
-                            })
-                          }
-                          title="Calculadora de Anilhas e Aquecimento"
-                          style={{
-                            background: 'var(--hevy-elevated)',
-                            color: 'var(--hevy-blue)',
-                            border: 'none',
-                            borderRadius: 8,
-                            padding: '6px 8px',
-                            fontSize: 11,
-                            fontWeight: 700,
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 4,
-                          }}
-                        >
-                          <Disc size={14} />
-                        </button>
-
-                        {/* Menu de Opções ("...") para Remover/Pular Exercício apenas desta sessão */}
-                        <div style={{ position: 'relative' }}>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setActiveExerciseMenuId((prev) =>
-                                prev === exInstance.id ? null : exInstance.id
-                              );
-                            }}
-                            title="Opções do exercício nesta sessão"
-                            aria-label="Opções do exercício"
-                            style={{
-                              background:
-                                activeExerciseMenuId === exInstance.id
-                                  ? 'var(--hevy-elevated)'
-                                  : 'transparent',
-                              color: 'var(--hevy-text-secondary)',
-                              border: 'none',
-                              borderRadius: 8,
-                              padding: '6px 6px',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              cursor: 'pointer',
-                            }}
-                          >
-                            <MoreVertical size={16} />
-                          </button>
-
-                          {activeExerciseMenuId === exInstance.id && (
-                            <>
-                              <div
-                                style={{
-                                  position: 'fixed',
-                                  inset: 0,
-                                  zIndex: 59,
-                                }}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setActiveExerciseMenuId(null);
-                                }}
-                              />
-                              <div
-                                onClick={(e) => e.stopPropagation()}
-                                style={{
-                                  position: 'absolute',
-                                  top: '100%',
-                                  right: 0,
-                                  marginTop: 6,
-                                  zIndex: 60,
-                                  backgroundColor: 'var(--hevy-surface-1)',
-                                  border: '1px solid var(--hevy-border)',
-                                  borderRadius: 12,
-                                  boxShadow: '0 10px 30px rgba(0, 0, 0, 0.45)',
-                                  minWidth: 230,
-                                  padding: 6,
-                                  display: 'flex',
-                                  flexDirection: 'column',
-                                  gap: 4,
-                                }}
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    handleRemoveExerciseFromActiveSession(exInstance);
-                                    setActiveExerciseMenuId(null);
-                                  }}
-                                  style={{
-                                    display: 'flex',
-                                    alignItems: 'flex-start',
-                                    gap: 10,
-                                    padding: '10px 12px',
-                                    background: 'none',
-                                    border: 'none',
-                                    borderRadius: 8,
-                                    color: 'var(--hevy-red)',
-                                    fontSize: 13,
-                                    fontWeight: 600,
-                                    cursor: 'pointer',
-                                    textAlign: 'left',
-                                    width: '100%',
-                                  }}
-                                  onMouseEnter={(e) =>
-                                    (e.currentTarget.style.backgroundColor =
-                                      'var(--hevy-red-soft)')
-                                  }
-                                  onMouseLeave={(e) =>
-                                    (e.currentTarget.style.backgroundColor =
-                                      'transparent')
-                                  }
-                                >
-                                  <Trash2 size={16} style={{ marginTop: 2, flexShrink: 0 }} />
-                                  <div>
-                                    <div>Remover deste treino</div>
-                                    <div
-                                      style={{
-                                        fontSize: 11,
-                                        fontWeight: 400,
-                                        color: 'var(--hevy-text-muted)',
-                                        marginTop: 2,
-                                        lineHeight: 1.3,
-                                      }}
-                                    >
-                                      Apenas desta sessão. Sua rotina padrão fica intacta.
-                                    </div>
-                                  </div>
-                                </button>
-                              </div>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    <input
-                      type="text"
-                      placeholder="Adicionar nota ao exercício (ex: banco 30°, pegada pronada)..."
-                      value={exInstance.notes}
-                      onChange={(e) => {
-                        setActiveWorkout({
-                          ...activeWorkout,
-                          exercises: activeWorkout.exercises.map(
-                            (item: WorkoutExercise) =>
-                              item.id === exInstance.id
-                                ? { ...item, notes: e.target.value }
-                                : item
-                          ),
-                        });
-                      }}
-                      style={{
-                        background: 'var(--hevy-elevated)',
-                        border: 'none',
-                        borderRadius: 8,
-                        padding: '7px 10px',
-                        fontSize: 12,
-                        color: 'var(--hevy-text-secondary)',
-                        outline: 'none',
-                      }}
-                    />
-
-                    <div
-                      className="hevy-set-row"
-                      style={{
-                        fontSize: 10,
-                        fontWeight: 700,
-                        color: 'var(--hevy-text-muted)',
-                        padding: '2px 8px',
-                      }}
-                    >
-                      <span>SÉRIE</span>
-                      <span>ANTERIOR</span>
-                      <span style={{ textAlign: 'center' }}>KG</span>
-                      <span style={{ textAlign: 'center' }}>REPS</span>
-                      <span style={{ textAlign: 'center' }}>✓</span>
-                    </div>
-
-                    {exInstance.sets.map((setItem: WorkoutSet, sIdx: number) => {
-                      const typeCfg = SET_TYPE_CONFIG[setItem.type];
-                      const prevRef =
-                        setItem.previous ||
-                        getPreviousSetReference(exInstance.exerciseId, sIdx);
-                      return (
-                        <div
-                          key={setItem.id}
-                          className={`hevy-set-row ${
-                            setItem.completed ? 'completed' : ''
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleCycleSetType(exInstance.id, setItem)
-                            }
-                            title={`${typeCfg.label} (Toque para alternar W / D / F)`}
-                            style={{
-                              width: 30,
-                              height: 30,
-                              borderRadius: 7,
-                              border: 'none',
-                              backgroundColor: typeCfg.bg,
-                              color: typeCfg.color,
-                              fontWeight: 700,
-                              fontSize: 13,
-                            }}
-                          >
-                            {setItem.type === 'normal'
-                              ? sIdx + 1
-                              : typeCfg.badge}
-                          </button>
-
-                          <div
-                            style={{
-                              fontSize: 12,
-                              color: 'var(--hevy-text-muted)',
-                              fontWeight: 600,
-                            }}
-                          >
-                            {prevRef}
-                          </div>
-
-                          <input
-                            type="number"
-                            value={setItem.weightKg ?? ''}
-                            onChange={(e) =>
-                              updateSetField(exInstance.id, setItem.id, (s) => ({
-                                ...s,
-                                weightKg:
-                                  e.target.value === ''
-                                    ? null
-                                    : Number(e.target.value),
-                              }))
-                            }
-                            className="hevy-set-input"
-                          />
-
-                          <input
-                            type="number"
-                            value={setItem.reps ?? ''}
-                            onChange={(e) =>
-                              updateSetField(exInstance.id, setItem.id, (s) => ({
-                                ...s,
-                                reps:
-                                  e.target.value === ''
-                                    ? null
-                                    : Number(e.target.value),
-                              }))
-                            }
-                            className="hevy-set-input"
-                          />
-
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleToggleSetComplete(exInstance, setItem)
-                            }
-                            style={{
-                              width: 34,
-                              height: 34,
-                              borderRadius: 8,
-                              border: 'none',
-                              backgroundColor: setItem.completed
-                                ? 'var(--hevy-green)'
-                                : 'var(--hevy-elevated)',
-                              color: setItem.completed
-                                ? '#FFF'
-                                : 'var(--hevy-text-muted)',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                            }}
-                          >
-                            <Check size={18} />
-                          </button>
-                        </div>
-                      );
-                    })}
-
-                    <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
-                      <button
-                        type="button"
-                        className="hevy-btn-secondary"
-                        style={{ flex: 1, padding: '8px', fontSize: 12 }}
-                        onClick={() => handleAddSet(exInstance.id)}
-                      >
-                        <Plus size={14} /> Adicionar Série
-                      </button>
-                      {exInstance.sets.length > 1 && (
-                        <button
-                          type="button"
-                          className="hevy-btn-secondary"
-                          style={{
-                            padding: '8px 12px',
-                            fontSize: 12,
-                            color: 'var(--hevy-red)',
-                          }}
-                          onClick={() =>
-                            handleRemoveSet(
-                              exInstance.id,
-                              exInstance.sets[exInstance.sets.length - 1].id
-                            )
-                          }
-                        >
-                          Remover
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-
-              <button
-                type="button"
-                className="hevy-btn-primary"
-                style={{ width: '100%', padding: '13px' }}
-                onClick={() => setPickerTarget('active')}
-              >
-                <Plus size={18} /> Adicionar Exercício (434 Oficiais)
-              </button>
-
-              <button
-                type="button"
-                className="hevy-btn-secondary"
-                style={{
-                  width: '100%',
-                  color: 'var(--hevy-red)',
-                  marginBottom: 24,
-                }}
-                onClick={() => {
-                  if (confirm('Descartar o treino em andamento?')) {
-                    setActiveWorkout(null);
-                    setRestRemaining(0);
-                    setRestTotal(DEFAULT_REST_SECONDS);
-                  }
-                }}
-              >
-                Descartar Treino
-              </button>
-            </div>
-          </div>
+            onOpenPicker={() => setPickerTarget('active')}
+            onInspectExercise={(ex) => setInspectExercise(ex)}
+            onOpenPlateCalc={(exId, initialWeight) =>
+              setPlateCalcTarget({ exerciseInstanceId: exId, initialWeight })
+            }
+            onOpenReplaceExercise={(exInstance, meta) =>
+              setReplaceTarget({ exerciseInstance: exInstance, meta })
+            }
+            onRemoveExercise={handleRemoveExerciseFromActiveSession}
+            onToggleSetComplete={handleToggleSetComplete}
+          />
         )}
 
         {/* ==================== ROUTINE CREATE / EDIT MODAL ==================== */}
         {buildingRoutine && (
-          <div
-            className="hevy-modal-backdrop"
-            onClick={() => {
+          <RoutineBuilderModal
+            routine={buildingRoutine}
+            isEditingExisting={isEditingExistingRoutine}
+            exerciseMap={exerciseMap}
+            scrollContainerRef={routineScrollContainerRef}
+            draggingId={routineDraggingId}
+            registerItem={registerRoutineItem}
+            getHandleProps={getRoutineHandleProps}
+            onMoveExercise={handleMoveRoutineExercise}
+            onChangeRoutine={setBuildingRoutine}
+            onOpenExercisePicker={() => setPickerTarget('routine')}
+            onSave={handleSaveBuildingRoutine}
+            onCancel={() => {
               setBuildingRoutine(null);
               setIsEditingExistingRoutine(false);
             }}
-          >
-            <div
-              className="hevy-modal-sheet"
-              onClick={(e) => e.stopPropagation()}
-              style={{ padding: 16, gap: 12, height: '90%' }}
-            >
-              {/* Modal Header */}
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                }}
-              >
-                <div>
-                  <h3 style={{ fontSize: 17, fontWeight: 700 }}>
-                    {isEditingExistingRoutine
-                      ? 'Editar Rotina'
-                      : 'Criar Nova Rotina'}
-                  </h3>
-                  <span
-                    style={{ fontSize: 11, color: 'var(--hevy-text-secondary)' }}
-                  >
-                    Descanso padrão: 01:00 (60s) • Ajuste séries, cargas e
-                    repetições
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  className="hevy-btn-secondary"
-                  style={{ padding: '6px 10px', fontSize: 12 }}
-                  onClick={() => {
-                    setBuildingRoutine(null);
-                    setIsEditingExistingRoutine(false);
-                  }}
-                >
-                  Cancelar
-                </button>
-              </div>
-
-              {/* Routine Title Input */}
-              <div>
-                <label
-                  style={{
-                    fontSize: 11,
-                    fontWeight: 700,
-                    color: 'var(--hevy-text-secondary)',
-                  }}
-                >
-                  NOME DA ROTINA
-                </label>
-                <input
-                  type="text"
-                  value={buildingRoutine.title}
-                  onChange={(e) =>
-                    setBuildingRoutine({
-                      ...buildingRoutine,
-                      title: e.target.value,
-                    })
-                  }
-                  placeholder="Título da Rotina"
-                  className="hevy-set-input"
-                  style={{
-                    textAlign: 'left',
-                    padding: '0 12px',
-                    height: 40,
-                    marginTop: 4,
-                  }}
-                />
-              </div>
-
-              {/* Editable Exercises List inside Routine with Drag & Drop */}
-              <div
-                ref={routineScrollContainerRef}
-                style={{
-                  flex: 1,
-                  overflowY: 'auto',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 12,
-                  paddingRight: 2,
-                }}
-              >
-                {buildingRoutine.exercises.length > 1 && (
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      padding: '4px 8px',
-                      borderRadius: 8,
-                      backgroundColor: 'rgba(0, 114, 245, 0.08)',
-                      color: 'var(--hevy-blue)',
-                      fontSize: 11,
-                      fontWeight: 600,
-                    }}
-                  >
-                    <GripVertical size={14} />
-                    <span>Segure e arraste pelo ícone ⠿ para reorganizar os exercícios</span>
-                  </div>
-                )}
-
-                {buildingRoutine.exercises.map(
-                  (re: WorkoutExercise, exIdx: number) => {
-                    const meta = exerciseMap[re.exerciseId];
-                    const currentRest =
-                      re.restTimerSeconds || DEFAULT_REST_SECONDS;
-                    const isDragging = routineDraggingId === re.id;
-
-                    return (
-                      <div
-                        key={re.id}
-                        ref={registerRoutineItem(re.id)}
-                        className="hevy-card"
-                        style={{
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: 8,
-                          position: 'relative',
-                          transition:
-                            'transform 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease, border-color 0.15s ease',
-                          opacity: isDragging ? 0.6 : 1,
-                          transform: isDragging ? 'scale(1.02)' : 'none',
-                          boxShadow: isDragging
-                            ? '0 10px 25px rgba(0, 114, 245, 0.3)'
-                            : undefined,
-                          borderColor: isDragging
-                            ? 'var(--hevy-blue)'
-                            : undefined,
-                        }}
-                      >
-                        {/* Exercise Title + Drag Handle + Rest Timer Selector + Remove Exercise Button */}
-                        <div
-                          style={{
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            gap: 8,
-                          }}
-                        >
-                          <div
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: 6,
-                              minWidth: 0,
-                              flex: 1,
-                            }}
-                          >
-                            {/* Drag Reorder Handle & Quick Up/Down */}
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
-                              <button
-                                type="button"
-                                {...getRoutineHandleProps(re.id)}
-                                title="Segure e arraste para reordenar para cima ou para baixo"
-                                aria-label="Segure e arraste para reordenar"
-                                style={{
-                                  background: 'none',
-                                  border: 'none',
-                                  padding: '6px 3px',
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'center',
-                                  color: isDragging
-                                    ? 'var(--hevy-blue)'
-                                    : 'var(--hevy-text-muted)',
-                                  cursor: isDragging ? 'grabbing' : 'grab',
-                                  touchAction: 'none',
-                                  userSelect: 'none',
-                                  WebkitUserSelect: 'none',
-                                  borderRadius: 4,
-                                }}
-                              >
-                                <GripVertical size={18} />
-                              </button>
-
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                                <button
-                                  type="button"
-                                  disabled={exIdx === 0}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleMoveRoutineExercise(exIdx, exIdx - 1);
-                                  }}
-                                  title="Subir posição"
-                                  aria-label="Subir posição"
-                                  style={{
-                                    background: 'none',
-                                    border: 'none',
-                                    padding: 0,
-                                    width: 14,
-                                    height: 11,
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    color:
-                                      exIdx === 0
-                                        ? 'var(--hevy-border)'
-                                        : 'var(--hevy-text-muted)',
-                                    cursor: exIdx === 0 ? 'default' : 'pointer',
-                                  }}
-                                >
-                                  <ChevronUp size={13} />
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={exIdx === buildingRoutine.exercises.length - 1}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleMoveRoutineExercise(exIdx, exIdx + 1);
-                                  }}
-                                  title="Descer posição"
-                                  aria-label="Descer posição"
-                                  style={{
-                                    background: 'none',
-                                    border: 'none',
-                                    padding: 0,
-                                    width: 14,
-                                    height: 11,
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    color:
-                                      exIdx === buildingRoutine.exercises.length - 1
-                                        ? 'var(--hevy-border)'
-                                        : 'var(--hevy-text-muted)',
-                                    cursor:
-                                      exIdx === buildingRoutine.exercises.length - 1
-                                        ? 'default'
-                                        : 'pointer',
-                                  }}
-                                >
-                                  <ChevronDown size={13} />
-                                </button>
-                              </div>
-                            </div>
-
-                            <div style={{ minWidth: 0 }}>
-                              <div
-                                style={{
-                                  fontWeight: 700,
-                                  fontSize: 14,
-                                  color: 'var(--hevy-blue)',
-                                  whiteSpace: 'nowrap',
-                                  overflow: 'hidden',
-                                  textOverflow: 'ellipsis',
-                                }}
-                              >
-                                {exIdx + 1}. {meta?.title || re.exerciseId}
-                              </div>
-                              <div
-                                style={{
-                                  fontSize: 11,
-                                  color: 'var(--hevy-text-muted)',
-                                }}
-                              >
-                                {meta
-                                  ? MUSCLE_LABELS[meta.muscle_group] ||
-                                    meta.muscle_group
-                                  : 'Exercício'}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: 6,
-                              flexShrink: 0,
-                            }}
-                          >
-                            {/* Rest Seconds Input (Defaults to 60s) */}
-                            <div
-                              style={{
-                                display: 'flex',
-                                alignItems: 'center',
-                                gap: 4,
-                                backgroundColor: 'var(--hevy-elevated)',
-                                padding: '4px 8px',
-                                borderRadius: 8,
-                                fontSize: 11,
-                                fontWeight: 600,
-                              }}
-                              title="Tempo de descanso (segundos)"
-                            >
-                              <Clock size={12} color="var(--hevy-blue)" />
-                              <input
-                                type="number"
-                                value={currentRest}
-                                onChange={(e) => {
-                                  const val = Math.max(
-                                    0,
-                                    Number(e.target.value) || DEFAULT_REST_SECONDS
-                                  );
-                                  setBuildingRoutine({
-                                    ...buildingRoutine,
-                                    exercises: buildingRoutine.exercises.map(
-                                      (item) =>
-                                        item.id === re.id
-                                          ? { ...item, restTimerSeconds: val }
-                                          : item
-                                    ),
-                                  });
-                                }}
-                                style={{
-                                  width: 42,
-                                  background: 'none',
-                                  border: 'none',
-                                  outline: 'none',
-                                  textAlign: 'center',
-                                  fontWeight: 700,
-                                  fontSize: 13,
-                                  color: 'var(--hevy-text)',
-                                }}
-                              />
-                              <span>s</span>
-                            </div>
-
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setBuildingRoutine({
-                                  ...buildingRoutine,
-                                  exercises: buildingRoutine.exercises.filter(
-                                    (item) => item.id !== re.id
-                                  ),
-                                })
-                              }
-                              title="Remover exercício da rotina"
-                              style={{
-                                background: 'var(--hevy-red-soft)',
-                                color: 'var(--hevy-red)',
-                                border: 'none',
-                                borderRadius: 8,
-                                width: 30,
-                                height: 30,
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                              }}
-                            >
-                              <Trash2 size={14} />
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Exercise Notes inside Routine */}
-                        <input
-                          type="text"
-                          value={re.notes || ''}
-                          onChange={(e) =>
-                            setBuildingRoutine({
-                              ...buildingRoutine,
-                              exercises: buildingRoutine.exercises.map((item) =>
-                                item.id === re.id
-                                  ? { ...item, notes: e.target.value }
-                                  : item
-                              ),
-                            })
-                          }
-                          placeholder="Notas do exercício na rotina..."
-                          style={{
-                            background: 'var(--hevy-elevated)',
-                            border: 'none',
-                            borderRadius: 7,
-                            padding: '6px 10px',
-                            fontSize: 12,
-                            color: 'var(--hevy-text-secondary)',
-                            outline: 'none',
-                          }}
-                        />
-
-                        {/* Sets Editor Header */}
-                        <div
-                          style={{
-                            display: 'grid',
-                            gridTemplateColumns: '36px 1fr 1fr 34px',
-                            gap: 6,
-                            fontSize: 10,
-                            fontWeight: 700,
-                            color: 'var(--hevy-text-muted)',
-                            padding: '2px 4px',
-                          }}
-                        >
-                          <span>TIPO</span>
-                          <span style={{ textAlign: 'center' }}>CARGA (KG)</span>
-                          <span style={{ textAlign: 'center' }}>REPS</span>
-                          <span style={{ textAlign: 'center' }}>DEL</span>
-                        </div>
-
-                        {/* Sets Rows inside Routine Editor */}
-                        {re.sets.map((sItem: WorkoutSet, sIdx: number) => {
-                          const tCfg = SET_TYPE_CONFIG[sItem.type];
-                          return (
-                            <div
-                              key={sItem.id}
-                              style={{
-                                display: 'grid',
-                                gridTemplateColumns: '36px 1fr 1fr 34px',
-                                gap: 6,
-                                alignItems: 'center',
-                              }}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const nextType =
-                                    SET_TYPE_ORDER[
-                                      (SET_TYPE_ORDER.indexOf(sItem.type) + 1) %
-                                        SET_TYPE_ORDER.length
-                                    ];
-                                  setBuildingRoutine({
-                                    ...buildingRoutine,
-                                    exercises: buildingRoutine.exercises.map(
-                                      (item) =>
-                                        item.id === re.id
-                                          ? {
-                                              ...item,
-                                              sets: item.sets.map((st) =>
-                                                st.id === sItem.id
-                                                  ? { ...st, type: nextType }
-                                                  : st
-                                              ),
-                                            }
-                                          : item
-                                    ),
-                                  });
-                                }}
-                                style={{
-                                  height: 32,
-                                  borderRadius: 7,
-                                  border: 'none',
-                                  backgroundColor: tCfg.bg,
-                                  color: tCfg.color,
-                                  fontWeight: 700,
-                                  fontSize: 12,
-                                }}
-                              >
-                                {sItem.type === 'normal'
-                                  ? sIdx + 1
-                                  : tCfg.badge}
-                              </button>
-
-                              <input
-                                type="number"
-                                value={sItem.weightKg ?? ''}
-                                onChange={(e) => {
-                                  const val =
-                                    e.target.value === ''
-                                      ? null
-                                      : Number(e.target.value);
-                                  setBuildingRoutine({
-                                    ...buildingRoutine,
-                                    exercises: buildingRoutine.exercises.map(
-                                      (item) =>
-                                        item.id === re.id
-                                          ? {
-                                              ...item,
-                                              sets: item.sets.map((st) =>
-                                                st.id === sItem.id
-                                                  ? { ...st, weightKg: val }
-                                                  : st
-                                              ),
-                                            }
-                                          : item
-                                    ),
-                                  });
-                                }}
-                                className="hevy-set-input"
-                                style={{ height: 32 }}
-                              />
-
-                              <input
-                                type="number"
-                                value={sItem.reps ?? ''}
-                                onChange={(e) => {
-                                  const val =
-                                    e.target.value === ''
-                                      ? null
-                                      : Number(e.target.value);
-                                  setBuildingRoutine({
-                                    ...buildingRoutine,
-                                    exercises: buildingRoutine.exercises.map(
-                                      (item) =>
-                                        item.id === re.id
-                                          ? {
-                                              ...item,
-                                              sets: item.sets.map((st) =>
-                                                st.id === sItem.id
-                                                  ? { ...st, reps: val }
-                                                  : st
-                                              ),
-                                            }
-                                          : item
-                                    ),
-                                  });
-                                }}
-                                className="hevy-set-input"
-                                style={{ height: 32 }}
-                              />
-
-                              <button
-                                type="button"
-                                disabled={re.sets.length <= 1}
-                                onClick={() =>
-                                  setBuildingRoutine({
-                                    ...buildingRoutine,
-                                    exercises: buildingRoutine.exercises.map(
-                                      (item) =>
-                                        item.id === re.id
-                                          ? {
-                                              ...item,
-                                              sets: item.sets.filter(
-                                                (st) => st.id !== sItem.id
-                                              ),
-                                            }
-                                          : item
-                                    ),
-                                  })
-                                }
-                                style={{
-                                  height: 32,
-                                  borderRadius: 7,
-                                  border: 'none',
-                                  backgroundColor: 'var(--hevy-elevated)',
-                                  color:
-                                    re.sets.length <= 1
-                                      ? 'var(--hevy-border)'
-                                      : 'var(--hevy-red)',
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'center',
-                                }}
-                              >
-                                <Trash2 size={13} />
-                              </button>
-                            </div>
-                          );
-                        })}
-
-                        <button
-                          type="button"
-                          className="hevy-btn-secondary"
-                          style={{ padding: '6px', fontSize: 12, marginTop: 2 }}
-                          onClick={() => {
-                            const lastSet = re.sets[re.sets.length - 1];
-                            const newSet: WorkoutSet = {
-                              id: `rs-${Date.now()}-${re.sets.length + 1}`,
-                              type: 'normal',
-                              weightKg:
-                                lastSet && lastSet.weightKg !== null
-                                  ? lastSet.weightKg
-                                  : 0,
-                              reps:
-                                lastSet && lastSet.reps !== null
-                                  ? lastSet.reps
-                                  : 10,
-                              rpe: 8,
-                              completed: false,
-                            };
-                            setBuildingRoutine({
-                              ...buildingRoutine,
-                              exercises: buildingRoutine.exercises.map((item) =>
-                                item.id === re.id
-                                  ? { ...item, sets: [...item.sets, newSet] }
-                                  : item
-                              ),
-                            });
-                          }}
-                        >
-                          <Plus size={13} /> Adicionar Série
-                        </button>
-                      </div>
-                    );
-                  }
-                )}
-
-                <button
-                  type="button"
-                  className="hevy-btn-secondary"
-                  style={{ padding: '11px' }}
-                  onClick={() => setPickerTarget('routine')}
-                >
-                  <Plus size={16} /> Adicionar Exercício à Rotina
-                </button>
-              </div>
-
-              <button
-                type="button"
-                className="hevy-btn-primary"
-                style={{ width: '100%', padding: '13px', fontSize: 15 }}
-                onClick={handleSaveBuildingRoutine}
-              >
-                <Check size={17} />
-                {isEditingExistingRoutine
-                  ? 'Salvar Alterações'
-                  : 'Salvar Rotina'}
-              </button>
-            </div>
-          </div>
+          />
         )}
 
         {/* ==================== MODALS ==================== */}
@@ -4666,6 +3534,7 @@ export const App: React.FC = () => {
                       notes: '',
                       restTimerSeconds: DEFAULT_REST_SECONDS, // Default 60s (01:00)
                       supersetGroup: null,
+                      isAssisted: isAssistedExerciseMeta(ex),
                       sets: [
                         {
                           id: `rs-1-${Date.now()}`,
@@ -4705,6 +3574,7 @@ export const App: React.FC = () => {
           <ExerciseDetailModal
             exercise={inspectExercise}
             workouts={workouts}
+            bodyWeightKg={currentBodyWeightKg}
             onClose={() => setInspectExercise(null)}
             onAddToActiveWorkout={(ex) => {
               if (pickerTarget === 'routine' && buildingRoutine) {
@@ -4718,6 +3588,7 @@ export const App: React.FC = () => {
                       notes: '',
                       restTimerSeconds: DEFAULT_REST_SECONDS,
                       supersetGroup: null,
+                      isAssisted: isAssistedExerciseMeta(ex),
                       sets: [
                         {
                           id: `rs-1-${Date.now()}`,
@@ -4774,7 +3645,39 @@ export const App: React.FC = () => {
           <WorkoutSummaryModal
             workout={completedSummary}
             exerciseCatalog={exerciseMap}
+            bodyWeightKg={currentBodyWeightKg}
             onClose={() => setCompletedSummary(null)}
+          />
+        )}
+
+        {showIsometricModal && (
+          <IsometricTimerModal
+            timerSound={timerSound}
+            onClose={() => setShowIsometricModal(false)}
+          />
+        )}
+
+        {replaceTarget && (
+          <ReplaceExerciseModal
+            currentExercise={replaceTarget.meta}
+            allExercises={allExercises}
+            onInspectExercise={(ex) => setInspectExercise(ex)}
+            onReplace={(replacement) => {
+              handleReplaceExerciseInActiveSession(
+                replaceTarget.exerciseInstance.id,
+                replacement
+              );
+              setReplaceTarget(null);
+            }}
+            onClose={() => setReplaceTarget(null)}
+          />
+        )}
+
+        {pendingCheckInWorkout && (
+          <PostWorkoutCheckInModal
+            workoutTitle={pendingCheckInWorkout.title}
+            onSave={handleSavePostWorkoutCheckIn}
+            onSkip={handleSkipPostWorkoutCheckIn}
           />
         )}
 

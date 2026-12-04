@@ -1,12 +1,20 @@
 import React, { useState } from 'react';
 import { X, Play, Award, BookOpen, Calculator } from 'lucide-react';
 import { Exercise, CompletedWorkout, WorkoutExercise, WorkoutSet } from '../types';
-import { MUSCLE_LABELS, EQUIPMENT_LABELS, calculateOneRepMax } from '../utils/fitness';
+import {
+  MUSCLE_LABELS,
+  EQUIPMENT_LABELS,
+  calculateOneRepMax,
+  calculateSetEffectiveVolume,
+  formatWeightLabel,
+  isAssistedExerciseMeta,
+} from '../utils/fitness';
 import { MuscleHeatmap } from './MuscleHeatmap';
 
 interface ExerciseDetailModalProps {
   exercise: Exercise;
   workouts: CompletedWorkout[];
+  bodyWeightKg?: number;
   onClose: () => void;
   onAddToActiveWorkout?: (exercise: Exercise) => void;
 }
@@ -14,6 +22,7 @@ interface ExerciseDetailModalProps {
 export const ExerciseDetailModal: React.FC<ExerciseDetailModalProps> = ({
   exercise,
   workouts,
+  bodyWeightKg = 0,
   onClose,
   onAddToActiveWorkout,
 }) => {
@@ -25,23 +34,39 @@ export const ExerciseDetailModal: React.FC<ExerciseDetailModalProps> = ({
       ? exercise.video_url_female
       : exercise.video_url;
 
-  // Compute historical PRs for this exercise across completed workouts
-  let bestWeight = 0;
+  // Compute historical PRs for this exercise across completed working sets (warmups excluded)
+  let bestWeight: number | null = null;
   let best1RM = 0;
   let bestVolumeSet = 0;
+  let isAssistedAny = isAssistedExerciseMeta(exercise);
 
   workouts.forEach((w: CompletedWorkout) => {
     w.exercises.forEach((we: WorkoutExercise) => {
       if (we.exerciseId === exercise.id) {
+        const exAssisted = Boolean(we.isAssisted) || isAssistedAny;
+        if (we.isAssisted) isAssistedAny = true;
+
         we.sets.forEach((s: WorkoutSet) => {
-          if (s.completed) {
-            const weight = s.weightKg || 0;
-            const reps = s.reps || 0;
-            if (weight > bestWeight) bestWeight = weight;
+          if (!s.completed || s.type === 'warmup') return;
+          if (s.weightKg === null || s.weightKg === undefined) return;
+          const weight = s.weightKg;
+          const reps = s.reps || 0;
+          if (reps <= 0) return;
+
+          if (exAssisted || weight > 0) {
+            if (bestWeight === null || weight > bestWeight) {
+              bestWeight = weight;
+            }
+          }
+          if (weight > 0) {
             const e1rm = calculateOneRepMax(weight, reps);
             if (e1rm > best1RM) best1RM = e1rm;
-            if (weight * reps > bestVolumeSet) bestVolumeSet = weight * reps;
           }
+          const effVol = calculateSetEffectiveVolume(s, {
+            isAssisted: exAssisted,
+            bodyWeightKg,
+          });
+          if (effVol > bestVolumeSet) bestVolumeSet = Math.round(effVol);
         });
       }
     });
@@ -460,7 +485,9 @@ export const ExerciseDetailModal: React.FC<ExerciseDetailModalProps> = ({
                       marginTop: 4,
                     }}
                   >
-                    {bestWeight > 0 ? `${bestWeight} kg` : '—'}
+                    {bestWeight !== null
+                      ? formatWeightLabel(bestWeight, isAssistedAny)
+                      : '—'}
                   </div>
                 </div>
                 <div className="hevy-card" style={{ textAlign: 'center' }}>

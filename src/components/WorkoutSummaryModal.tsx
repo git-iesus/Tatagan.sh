@@ -14,18 +14,24 @@ import { MuscleHeatmap } from './MuscleHeatmap';
 interface WorkoutSummaryModalProps {
   workout: CompletedWorkout;
   exerciseCatalog: Record<string, Exercise>;
+  bodyWeightKg?: number;
   onClose: () => void;
 }
 
 export const WorkoutSummaryModal: React.FC<WorkoutSummaryModalProps> = ({
   workout,
   exerciseCatalog,
+  bodyWeightKg = 0,
   onClose,
 }) => {
   const totalVolume =
-    workout.volumeKg || calculateExercisesVolume(workout.exercises);
+    workout.exercises.length > 0
+      ? calculateExercisesVolume(workout.exercises, bodyWeightKg)
+      : workout.volumeKg;
   const totalSets =
-    workout.totalSets || calculateExercisesCompletedSets(workout.exercises);
+    workout.exercises.length > 0
+      ? calculateExercisesCompletedSets(workout.exercises)
+      : workout.totalSets;
   const equivalence = getVolumeComparison(totalVolume);
   const muscleCounts = computeMuscleDistributionFromExercises(
     workout.exercises,
@@ -198,6 +204,95 @@ export const WorkoutSummaryModal: React.FC<WorkoutSummaryModalProps> = ({
         <div className="hevy-card">
           <MuscleHeatmap muscleCounts={muscleCounts} compact />
         </div>
+
+        {/* Post-Workout Check-In Summary */}
+        {workout.checkIn && !workout.checkIn.skipped && (
+          <div
+            className="hevy-card"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+              padding: 12,
+            }}
+          >
+            <div
+              style={{
+                fontSize: 11,
+                fontWeight: 700,
+                color: 'var(--hevy-blue)',
+                textTransform: 'uppercase',
+              }}
+            >
+              Check-in Pós-Treino
+            </div>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(4, 1fr)',
+                gap: 6,
+                textAlign: 'center',
+              }}
+            >
+              <div
+                style={{
+                  backgroundColor: 'var(--hevy-elevated)',
+                  padding: '6px 4px',
+                  borderRadius: 8,
+                }}
+              >
+                <div style={{ fontSize: 10, color: 'var(--hevy-text-muted)' }}>
+                  LOMBAR
+                </div>
+                <div style={{ fontSize: 13, fontWeight: 700 }}>
+                  {workout.checkIn.lowerBackPain}/10
+                </div>
+              </div>
+              <div
+                style={{
+                  backgroundColor: 'var(--hevy-elevated)',
+                  padding: '6px 4px',
+                  borderRadius: 8,
+                }}
+              >
+                <div style={{ fontSize: 10, color: 'var(--hevy-text-muted)' }}>
+                  CERVICAL
+                </div>
+                <div style={{ fontSize: 13, fontWeight: 700 }}>
+                  {workout.checkIn.neckPain}/10
+                </div>
+              </div>
+              <div
+                style={{
+                  backgroundColor: 'var(--hevy-elevated)',
+                  padding: '6px 4px',
+                  borderRadius: 8,
+                }}
+              >
+                <div style={{ fontSize: 10, color: 'var(--hevy-text-muted)' }}>
+                  SONO
+                </div>
+                <div style={{ fontSize: 13, fontWeight: 700 }}>
+                  {workout.checkIn.sleepHours}h
+                </div>
+              </div>
+              <div
+                style={{
+                  backgroundColor: 'var(--hevy-elevated)',
+                  padding: '6px 4px',
+                  borderRadius: 8,
+                }}
+              >
+                <div style={{ fontSize: 10, color: 'var(--hevy-text-muted)' }}>
+                  ENERGIA
+                </div>
+                <div style={{ fontSize: 13, fontWeight: 700 }}>
+                  {workout.checkIn.energyLevel}/5
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Action Buttons */}
         <div style={{ display: 'flex', gap: 10, marginTop: 'auto' }}>

@@ -247,11 +247,11 @@ button {
 /* Set Table Grid */
 .hevy-set-row {
   display: grid;
-  grid-template-columns: 36px 1fr 72px 72px 40px;
-  gap: 6px;
+  grid-template-columns: 44px minmax(64px, 1fr) 70px 62px 44px;
+  gap: 4px;
   align-items: center;
-  padding: 6px 8px;
-  border-radius: 8px;
+  padding: 4px 2px;
+  border-radius: 10px;
   transition: background-color 0.15s ease;
 }
 
@@ -261,15 +261,21 @@ button {
 
 .hevy-set-input {
   width: 100%;
-  height: 34px;
+  height: 44px;
   background-color: var(--hevy-elevated);
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: 9px;
   text-align: center;
   font-weight: 600;
   font-size: 16px;
   color: var(--hevy-text);
   outline: none;
+}
+
+@media (max-width: 380px) {
+  .hevy-card {
+    padding: 12px 10px;
+  }
 }
 
 .hevy-set-input:focus {
@@ -313,6 +319,11 @@ button {
 @keyframes slideUp {
   from { transform: translateY(100%); }
   to { transform: translateY(0); }
+}
+
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
 }
 
 /* Horizontal Chip Scroller */
