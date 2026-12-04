@@ -36,6 +36,17 @@ export type EquipmentCategory =
 
 export type SetType = 'normal' | 'warmup' | 'dropset' | 'failure';
 
+export type RestTimerMode = 'active' | 'passive';
+
+export interface PostWorkoutCheckIn {
+  lowerBackPain: number;
+  neckPain: number;
+  sleepHours: number;
+  energyLevel: number;
+  skipped?: boolean;
+  recordedAt: number;
+}
+
 export interface Exercise {
   id: string;
   title: string;
@@ -59,6 +70,7 @@ export interface WorkoutSet {
   weightKg: number | null;
   reps: number | null;
   rpe?: number | null;
+  rir?: number | null;
   durationSeconds?: number | null;
   distanceKm?: number | null;
   completed: boolean;
@@ -72,6 +84,7 @@ export interface WorkoutExercise {
   notes: string;
   restTimerSeconds: number;
   supersetGroup?: number | null;
+  isAssisted?: boolean;
   sets: WorkoutSet[];
 }
 
@@ -107,6 +120,7 @@ export interface CompletedWorkout {
   totalSets: number;
   prCount: number;
   notes?: string;
+  checkIn?: PostWorkoutCheckIn;
   likes: number;
   likedByMe: boolean;
   comments: WorkoutComment[];
@@ -123,10 +137,14 @@ export interface CompletedWorkout {
 export interface BodyMeasurement {
   id: string;
   date: string;
+  timestamp?: number;
   weightKg: number;
   bodyFatPct?: number;
   chestCm?: number;
   waistCm?: number;
+  waistUmbilicalCm?: number;
+  waistMinCm?: number;
+  shouldersCm?: number;
   armsCm?: number;
   thighsCm?: number;
 }
@@ -134,4 +152,5 @@ export interface BodyMeasurement {
 export interface UserProfile {
   username: string;
   displayName: string;
+  heightCm?: number;
 }

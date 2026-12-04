@@ -5,6 +5,7 @@ import type {
   BodyMeasurement,
   CompletedWorkout,
   Exercise,
+  RestTimerMode,
   Routine,
   UserProfile,
 } from '../types';
@@ -17,6 +18,7 @@ export interface SyncedSettings {
   weekStartsOn: 0 | 1;
   timerSound: HevySoundName;
   theme: 'dark' | 'light';
+  restTimerMode?: RestTimerMode;
 }
 
 export interface SyncState {
@@ -49,6 +51,103 @@ interface UseSupabaseSyncOptions {
 }
 
 // ==================== HELPERS ====================
+
+const PENDING_OFFLINE_PUSH_KEY = 'tatagan_pending_push_v1';
+
+function markPendingOfflinePush(): void {
+  try {
+    localStorage.setItem(PENDING_OFFLINE_PUSH_KEY, '1');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearPendingOfflinePush(): void {
+  try {
+    localStorage.removeItem(PENDING_OFFLINE_PUSH_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function hasPendingOfflinePush(): boolean {
+  try {
+    return localStorage.getItem(PENDING_OFFLINE_PUSH_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function isNetworkOrOfflineError(err: unknown): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return true;
+  }
+  if (!err) return false;
+
+  const obj = typeof err === 'object' ? (err as Record<string, unknown>) : null;
+  const name = typeof obj?.name === 'string' ? obj.name : '';
+  const status = typeof obj?.status === 'number' ? obj.status : undefined;
+  const rawMessage =
+    typeof err === 'string'
+      ? err
+      : typeof obj?.message === 'string'
+      ? obj.message
+      : '';
+  const msg = rawMessage.toLowerCase();
+
+  if (
+    name === 'AuthRetryableFetchError' ||
+    name === 'TypeError' ||
+    name === 'AbortError' ||
+    status === 0
+  ) {
+    return true;
+  }
+
+  return (
+    msg.includes('failed to fetch') ||
+    msg.includes('network') ||
+    msg.includes('load failed') ||
+    msg.includes('fetch') ||
+    msg.includes('timeout') ||
+    msg.includes('offline') ||
+    msg.includes('err_internet_disconnected') ||
+    msg.includes('econnrefused') ||
+    msg.includes('enotfound') ||
+    msg.includes('dns')
+  );
+}
+
+export function isAuthInvalidError(err: unknown): boolean {
+  if (isNetworkOrOfflineError(err)) return false;
+  if (!err) return false;
+
+  const obj = typeof err === 'object' ? (err as Record<string, unknown>) : null;
+  const status = typeof obj?.status === 'number' ? obj.status : undefined;
+  const rawMessage =
+    typeof err === 'string'
+      ? err
+      : typeof obj?.message === 'string'
+      ? obj.message
+      : '';
+  const msg = rawMessage.toLowerCase();
+
+  if (status === 401 || status === 403) {
+    return true;
+  }
+
+  return (
+    msg.includes('invalid jwt') ||
+    msg.includes('jwt expired') ||
+    msg.includes('user from sub claim') ||
+    msg.includes('session_not_found') ||
+    msg.includes('refresh_token_not_found') ||
+    msg.includes('invalid refresh token') ||
+    msg.includes('bad_jwt') ||
+    msg.includes('auth session missing') ||
+    msg.includes('not authenticated')
+  );
+}
 
 function translateAuthError(message: string): string {
   const m = message.toLowerCase();
@@ -159,12 +258,67 @@ export function useSupabaseSync({
       }
       if (isPullingRef.current && !opts?.force) return;
 
-      // Valida sessão atual diretamente com o Supabase Auth no servidor
-      const { data: authData, error: authError } =
-        await supabase.auth.getUser();
-      const currentUser = authData?.user;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        markPendingOfflinePush();
+        setStatus('offline');
+        return;
+      }
 
-      if (authError || !currentUser) {
+      // Valida sessão atual diretamente com o Supabase Auth no servidor (preservando sessão local em erros de rede)
+      let currentUser: User | null = null;
+      try {
+        const { data: authData, error: authError } =
+          await supabase.auth.getUser();
+
+        if (authError) {
+          if (isNetworkOrOfflineError(authError)) {
+            console.warn(
+              '[Tatagan Cloud] Push adiado (offline/erro de rede): mantendo sessão local.'
+            );
+            markPendingOfflinePush();
+            setStatus('offline');
+            return;
+          }
+          if (isAuthInvalidError(authError)) {
+            console.warn(
+              '[Tatagan Cloud] Push ignorado: usuário não autenticado no servidor.'
+            );
+            stopSession();
+            return;
+          }
+          if (userRef.current) {
+            markPendingOfflinePush();
+            setStatus('offline');
+            return;
+          }
+          stopSession();
+          return;
+        }
+
+        currentUser = authData?.user ?? null;
+      } catch (err) {
+        if (isNetworkOrOfflineError(err) || userRef.current) {
+          console.warn(
+            '[Tatagan Cloud] Push adiado (erro de rede em getUser): mantendo sessão local.'
+          );
+          markPendingOfflinePush();
+          setStatus('offline');
+          return;
+        }
+        stopSession();
+        return;
+      }
+
+      if (!currentUser) {
+        if (
+          typeof navigator !== 'undefined' &&
+          navigator.onLine === false &&
+          userRef.current
+        ) {
+          markPendingOfflinePush();
+          setStatus('offline');
+          return;
+        }
         console.warn(
           '[Tatagan Cloud] Push ignorado: usuário não autenticado no servidor.'
         );
@@ -253,6 +407,7 @@ export function useSupabaseSync({
         }
 
         console.log('[Tatagan Cloud] Dados salvos com sucesso na nuvem!');
+        clearPendingOfflinePush();
         lastPushedFpRef.current = currentFp;
         firstDirtyAtRef.current = 0;
         setLastError(null);
@@ -260,19 +415,27 @@ export function useSupabaseSync({
         setStatus(navigator.onLine === false ? 'offline' : 'synced');
       } catch (err: any) {
         console.error('[Tatagan Cloud] Falha no push:', err);
-        const rawMsg = err?.message || '';
-        let displayMsg = rawMsg || 'Falha ao salvar na nuvem.';
-        if (rawMsg.includes('row-level security') || rawMsg.includes('42501')) {
-          displayMsg =
-            'Erro de RLS no Supabase. Execute o script supabase_reset_all.sql no SQL Editor.';
+        if (isNetworkOrOfflineError(err)) {
+          markPendingOfflinePush();
+          setLastError(null);
+          setStatus('offline');
+        } else {
+          const rawMsg = err?.message || '';
+          let displayMsg = rawMsg || 'Falha ao salvar na nuvem.';
+          if (rawMsg.includes('row-level security') || rawMsg.includes('42501')) {
+            displayMsg =
+              'Erro de RLS no Supabase. Execute o script supabase_reset_all.sql no SQL Editor.';
+          }
+          setLastError(displayMsg);
+          setStatus('error');
         }
-        setLastError(displayMsg);
-        setStatus(navigator.onLine === false ? 'offline' : 'error');
       } finally {
         isPushingRef.current = false;
         if (hasPendingPushRef.current) {
           hasPendingPushRef.current = false;
-          window.setTimeout(() => void push(), 100);
+          if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+            window.setTimeout(() => void push(), 100);
+          }
         }
       }
     },
@@ -285,11 +448,61 @@ export function useSupabaseSync({
       if (!supabase) return;
       if (isPullingRef.current && !opts?.force) return;
 
-      const { data: authData, error: authError } =
-        await supabase.auth.getUser();
-      const currentUser = authData?.user;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setStatus('offline');
+        return;
+      }
 
-      if (authError || !currentUser) {
+      let currentUser: User | null = null;
+      try {
+        const { data: authData, error: authError } =
+          await supabase.auth.getUser();
+
+        if (authError) {
+          if (isNetworkOrOfflineError(authError)) {
+            console.warn(
+              '[Tatagan Cloud] Pull adiado (offline/erro de rede): mantendo sessão local.'
+            );
+            setStatus('offline');
+            return;
+          }
+          if (isAuthInvalidError(authError)) {
+            console.warn(
+              '[Tatagan Cloud] Pull ignorado: usuário não autenticado no servidor.'
+            );
+            stopSession();
+            return;
+          }
+          if (userRef.current) {
+            setStatus('offline');
+            return;
+          }
+          stopSession();
+          return;
+        }
+
+        currentUser = authData?.user ?? null;
+      } catch (err) {
+        if (isNetworkOrOfflineError(err) || userRef.current) {
+          console.warn(
+            '[Tatagan Cloud] Pull adiado (erro de rede em getUser): mantendo sessão local.'
+          );
+          setStatus('offline');
+          return;
+        }
+        stopSession();
+        return;
+      }
+
+      if (!currentUser) {
+        if (
+          typeof navigator !== 'undefined' &&
+          navigator.onLine === false &&
+          userRef.current
+        ) {
+          setStatus('offline');
+          return;
+        }
         console.warn(
           '[Tatagan Cloud] Pull ignorado: usuário não autenticado no servidor.'
         );
@@ -388,11 +601,14 @@ export function useSupabaseSync({
           const remoteFp = getFingerprint(remoteState);
           const currentLocalFp = getFingerprint(stateRef.current);
 
-          // Se o usuário estiver no meio de edições locais pendentes (modelo Google Sheets), não sobrescreve
+          // Se o usuário estiver no meio de edições locais pendentes (modelo Google Sheets ou offline), não sobrescreve
           const isLocallyDirty =
-            currentLocalFp &&
-            lastPushedFpRef.current &&
-            currentLocalFp !== lastPushedFpRef.current;
+            hasPendingOfflinePush() ||
+            Boolean(
+              currentLocalFp &&
+                lastPushedFpRef.current &&
+                currentLocalFp !== lastPushedFpRef.current
+            );
 
           if (isLocallyDirty && !opts?.force) {
             console.log(
@@ -425,13 +641,18 @@ export function useSupabaseSync({
         setStatus(navigator.onLine === false ? 'offline' : 'synced');
       } catch (err: any) {
         console.error('[Tatagan Cloud] Falha no pull:', err);
-        setLastError(err?.message || 'Falha ao baixar da nuvem.');
-        setStatus(navigator.onLine === false ? 'offline' : 'error');
+        if (isNetworkOrOfflineError(err)) {
+          setLastError(null);
+          setStatus('offline');
+        } else {
+          setLastError(err?.message || 'Falha ao baixar da nuvem.');
+          setStatus('error');
+        }
       } finally {
         isPullingRef.current = false;
       }
     },
-    [push]
+    [push, stopSession]
   );
 
   // ---------- SESSION MANAGEMENT & REALTIME ----------
@@ -447,8 +668,13 @@ export function useSupabaseSync({
         channelRef.current = null;
       }
 
-      // Realiza o primeiro pull limpo da nuvem com force=true
-      void pull({ force: true, isInitial: true });
+      // Se houver pendências offline salvas antes do fechamento, envia antes de puxar da nuvem
+      if (hasPendingOfflinePush()) {
+        void push({ force: true }).then(() => void pull());
+      } else {
+        // Realiza o primeiro pull limpo da nuvem com force=true
+        void pull({ force: true, isInitial: true });
+      }
 
       // Configura canal em tempo real para sincronização instantânea
       channelRef.current = supabase
@@ -495,7 +721,7 @@ export function useSupabaseSync({
           console.log('[Tatagan Cloud] Status Realtime:', subStatus);
         });
     },
-    [pull]
+    [pull, push]
   );
 
   // ---------- AUTH LISTENER ----------
@@ -504,23 +730,70 @@ export function useSupabaseSync({
     if (!client) return;
     let isMounted = true;
 
-    // Valida a sessão diretamente com o servidor Supabase Auth (evita sessões fantasmas/órfãs)
-    client.auth.getUser().then(async ({ data, error }) => {
-      if (!isMounted) return;
-      if (error || !data.user) {
-        // Token inválido, expirado ou usuário excluído do banco
-        await client.auth.signOut();
-        try {
-          localStorage.removeItem('tatagan-auth');
-        } catch {
-          // ignore
+    const initAuth = async () => {
+      try {
+        const { data: sessionData } = await client.auth.getSession();
+        if (!isMounted) return;
+        const localSessionUser = sessionData?.session?.user ?? null;
+
+        // Se o aparelho abrir sem internet, preserva a sessão salva localmente sem derrubar o usuário
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          if (localSessionUser) {
+            userRef.current = localSessionUser;
+            setUser(localSessionUser);
+            setStatus('offline');
+          } else {
+            stopSession();
+          }
+          return;
         }
-        stopSession();
-      } else {
-        startSession(data.user);
+
+        // Valida a sessão diretamente com o servidor Supabase Auth quando online
+        try {
+          const { data, error } = await client.auth.getUser();
+          if (!isMounted) return;
+          if (error || !data.user) {
+            if (error && isNetworkOrOfflineError(error)) {
+              if (localSessionUser) {
+                userRef.current = localSessionUser;
+                setUser(localSessionUser);
+                setStatus('offline');
+              } else {
+                stopSession();
+              }
+            } else {
+              // Token inválido, expirado ou usuário excluído do banco
+              await client.auth.signOut();
+              try {
+                localStorage.removeItem('tatagan-auth');
+              } catch {
+                // ignore
+              }
+              stopSession();
+            }
+          } else {
+            startSession(data.user);
+          }
+        } catch (err) {
+          if (!isMounted) return;
+          if (localSessionUser && isNetworkOrOfflineError(err)) {
+            userRef.current = localSessionUser;
+            setUser(localSessionUser);
+            setStatus('offline');
+          } else if (localSessionUser) {
+            userRef.current = localSessionUser;
+            setUser(localSessionUser);
+            setStatus('offline');
+          } else {
+            stopSession();
+          }
+        }
+      } finally {
+        if (isMounted) setAuthReady(true);
       }
-      setAuthReady(true);
-    });
+    };
+
+    void initAuth();
 
     const { data: authListener } = client.auth.onAuthStateChange(
       (event, session) => {
@@ -532,7 +805,12 @@ export function useSupabaseSync({
         const sessionUser = session?.user ?? null;
         if (sessionUser && userRef.current?.id !== sessionUser.id) {
           startSession(sessionUser);
-        } else if (!sessionUser && (event === 'SIGNED_OUT' || userRef.current)) {
+        } else if (
+          !sessionUser &&
+          (event === 'SIGNED_OUT' ||
+            (userRef.current &&
+              (typeof navigator === 'undefined' || navigator.onLine !== false)))
+        ) {
           stopSession();
         }
       }
@@ -555,10 +833,15 @@ export function useSupabaseSync({
 
     // Detecta se houve alteração nos dados locais
     if (currentFp !== lastPushedFpRef.current) {
-      // 1) Feedback visual imediato igual ao Google Sheets ("Salvando...")
-      if (navigator.onLine !== false) {
-        setStatus('syncing');
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        markPendingOfflinePush();
+        setStatus('offline');
+        if (pushTimerRef.current) clearTimeout(pushTimerRef.current);
+        return;
       }
+
+      // 1) Feedback visual imediato igual ao Google Sheets ("Salvando...")
+      setStatus('syncing');
 
       if (!firstDirtyAtRef.current) {
         firstDirtyAtRef.current = Date.now();
@@ -589,10 +872,15 @@ export function useSupabaseSync({
     if (!user) return;
 
     const handleFocusOrVisible = () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setStatus('offline');
+        return;
+      }
       if (document.visibilityState === 'visible') {
         const currentFp = getFingerprint(stateRef.current);
         const isLocallyDirty =
-          currentFp && currentFp !== lastPushedFpRef.current;
+          hasPendingOfflinePush() ||
+          Boolean(currentFp && currentFp !== lastPushedFpRef.current);
 
         // Se houver edições pendentes, salva; caso contrário, checa novidades da nuvem
         if (isLocallyDirty) {
@@ -615,22 +903,47 @@ export function useSupabaseSync({
     const handleBeforeUnload = () => {
       const currentFp = getFingerprint(stateRef.current);
       if (currentFp && currentFp !== lastPushedFpRef.current) {
-        void push({ force: true });
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          markPendingOfflinePush();
+        } else {
+          void push({ force: true });
+        }
       }
     };
 
     const handleOnline = () => {
       setStatus('syncing');
-      void pull({ force: true }).then(() => void push());
+      if (!channelRef.current && userRef.current) {
+        startSession(userRef.current);
+        return;
+      }
+
+      const currentFp = getFingerprint(stateRef.current);
+      const isLocallyDirty =
+        hasPendingOfflinePush() ||
+        Boolean(currentFp && currentFp !== lastPushedFpRef.current);
+
+      if (isLocallyDirty) {
+        void push({ force: true }).then(() => void pull());
+      } else {
+        void pull({ force: true });
+      }
     };
 
     const handleOffline = () => setStatus('offline');
 
     // Intervalo suave em segundo plano a cada 15s (só busca se não estiver com edições locais)
     const syncInterval = window.setInterval(() => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setStatus('offline');
+        return;
+      }
       if (document.visibilityState === 'visible') {
         const currentFp = getFingerprint(stateRef.current);
-        if (currentFp && currentFp !== lastPushedFpRef.current) {
+        if (
+          hasPendingOfflinePush() ||
+          (currentFp && currentFp !== lastPushedFpRef.current)
+        ) {
           void push();
         } else {
           void pull();
@@ -652,7 +965,7 @@ export function useSupabaseSync({
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
-  }, [user, lastSyncedAt, pull, push]);
+  }, [user, lastSyncedAt, pull, push, startSession]);
 
   // ==================== AUTH PUBLIC METHODS ====================
 
@@ -721,6 +1034,7 @@ export function useSupabaseSync({
     } catch {
       // ignora falha de envio ao sair
     }
+    clearPendingOfflinePush();
     stopSession();
     resetRef.current();
     await supabase.auth.signOut();
@@ -755,8 +1069,22 @@ export function useSupabaseSync({
   };
 
   const syncNow = async () => {
-    await pull({ force: true });
-    await push({ force: true });
+    const currentFp = getFingerprint(stateRef.current);
+    const isLocallyDirty =
+      hasPendingOfflinePush() ||
+      Boolean(
+        currentFp &&
+          lastPushedFpRef.current &&
+          currentFp !== lastPushedFpRef.current
+      );
+
+    if (isLocallyDirty) {
+      await push({ force: true });
+      await pull();
+    } else {
+      await pull({ force: true });
+      await push({ force: true });
+    }
   };
 
   return {
